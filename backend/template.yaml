@@ -147,6 +147,7 @@ Resources:
               Action:
                 - dynamodb:GetItem
                 - dynamodb:PutItem
+                - dynamodb:UpdateItem
                 - dynamodb:Query
               Resource:
                 - !GetAtt UsersTable.Arn
@@ -218,6 +219,41 @@ Resources:
       ApiId: !If [UseExistingApi, !Ref ExistingApiId, !Ref FallbackHttpApi]
       RouteKey: 'POST /auth/register'
       AuthorizationType: NONE
+      Target: !Sub 'integrations/${ApiLambdaIntegration}'
+
+  AuthRegisterDoctorRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !If [UseExistingApi, !Ref ExistingApiId, !Ref FallbackHttpApi]
+      RouteKey: 'POST /auth/register/doctor'
+      AuthorizationType: NONE
+      Target: !Sub 'integrations/${ApiLambdaIntegration}'
+
+  AdminDoctorsListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !If [UseExistingApi, !Ref ExistingApiId, !Ref FallbackHttpApi]
+      RouteKey: 'GET /admin/doctors'
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JwtLambdaAuthorizer
+      Target: !Sub 'integrations/${ApiLambdaIntegration}'
+
+  AdminDoctorApprovalRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !If [UseExistingApi, !Ref ExistingApiId, !Ref FallbackHttpApi]
+      RouteKey: 'PATCH /admin/doctors/{id}/approval'
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JwtLambdaAuthorizer
+      Target: !Sub 'integrations/${ApiLambdaIntegration}'
+
+  AdminCreateUserRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !If [UseExistingApi, !Ref ExistingApiId, !Ref FallbackHttpApi]
+      RouteKey: 'POST /admin/users'
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JwtLambdaAuthorizer
       Target: !Sub 'integrations/${ApiLambdaIntegration}'
 
   DoctorsListRoute:

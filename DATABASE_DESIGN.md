@@ -30,7 +30,12 @@ Stores patients, doctors, and administrators.
 | `email` | `S` (String) | **GSI-1 PK** (`email-index`) | Lowercased email address used for login |
 | `passwordHash` | `S` (String) | — | Salted password hash (never projected in API responses) |
 | `role` | `S` (String) | **GSI-2 PK** (`role-index`) | Enum: `PATIENT` \| `DOCTOR` \| `ADMIN` |
-| `mobile` | `S` (String) | — | Contact phone in E.164 format (e.g., `+919876543210`) |
+| `accountStatus` | `S` (String) | — | Enum: `ACTIVE` (Patient/Admin) \| `PENDING_APPROVAL` \| `APPROVED` \| `REJECTED` (Doctor) |
+| `phone` / `mobile` | `S` (String) | — | Contact phone (10–15 digits, optional `+`) |
+| `medicalRegistrationNumber` | `S` (String) | — | Doctor registration number (unique via `MRN#` lock in `SlotLocksTable`) |
+| `qualification` | `S` (String) | — | Doctor qualification (e.g., `MBBS, MD`) |
+| `specialization` | `S` (String) | — | Clinical specialization (e.g., `Cardiology`) |
+| `yearsOfExperience` | `N` (Number) | — | Whole years of experience (`0–70`) |
 | `createdAt` | `S` (String) | — | ISO-8601 UTC timestamp (`2026-12-07T05:35:00Z`) |
 
 #### Global Secondary Indexes (`MediSlot_Users`)

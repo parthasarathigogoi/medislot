@@ -7,6 +7,7 @@ import {
   AlertCircle,
   ArrowRight,
   CheckCircle2,
+  Clock,
   Eye,
   EyeOff,
   ShieldCheck,
@@ -18,17 +19,36 @@ import { ApiError } from "@/lib/api";
 
 function RegisteredBanner() {
   const searchParams = useSearchParams();
-  if (searchParams.get("registered") !== "1") return null;
+  const registered = searchParams.get("registered");
 
-  return (
-    <p
-      role="status"
-      className="mt-5 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700"
-    >
-      <CheckCircle2 className="h-4 w-4 shrink-0" />
-      <span>Account created successfully. Please sign in.</span>
-    </p>
-  );
+  if (registered === "doctor") {
+    return (
+      <p
+        role="status"
+        className="mt-5 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800"
+      >
+        <Clock className="h-4 w-4 shrink-0" />
+        <span>
+          Doctor application submitted. You can sign in once an administrator
+          approves your account.
+        </span>
+      </p>
+    );
+  }
+
+  if (registered === "1" || registered === "patient") {
+    return (
+      <p
+        role="status"
+        className="mt-5 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700"
+      >
+        <CheckCircle2 className="h-4 w-4 shrink-0" />
+        <span>Account created successfully. Please sign in.</span>
+      </p>
+    );
+  }
+
+  return null;
 }
 
 export default function LoginPage() {
@@ -58,13 +78,23 @@ export default function LoginPage() {
       );
       router.replace(getPostLoginRoute(authenticatedUser.role));
     } catch (e) {
-      setError(
-        e instanceof ApiError && e.code === "INVALID_CREDENTIALS"
-          ? "Invalid email or password."
-          : e instanceof Error
-            ? e.message
-            : "Unable to sign in."
-      );
+      if (e instanceof ApiError) {
+        if (e.code === "INVALID_CREDENTIALS") {
+          setError("Invalid email or password.");
+        } else if (e.code === "DOCTOR_PENDING_APPROVAL") {
+          setError(
+            "Your doctor account is pending administrator approval. Please check back later."
+          );
+        } else if (e.code === "DOCTOR_REJECTED") {
+          setError(
+            "Your doctor registration was rejected. Please contact the clinic administrator."
+          );
+        } else {
+          setError(e.message || "Unable to sign in.");
+        }
+      } else {
+        setError(e instanceof Error ? e.message : "Unable to sign in.");
+      }
     } finally {
       setSubmitting(false);
     }
@@ -83,7 +113,8 @@ export default function LoginPage() {
             Care, scheduled with confidence.
           </h1>
           <p className="mt-3 text-sm text-sky-50">
-            Secure appointment management for patients and clinical teams.
+            Unified sign-in for patients, approved doctors, and clinic
+            administrators.
           </p>
         </section>
 

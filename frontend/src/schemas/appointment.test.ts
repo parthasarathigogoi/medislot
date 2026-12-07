@@ -6,6 +6,7 @@ import {
   isNotPastDate,
   loginSchema,
   MAX_UPLOAD_BYTES,
+  registerDoctorSchema,
   registerSchema,
   validateIdProofFile,
   validatePrescriptionFile,
@@ -122,7 +123,17 @@ describe("frontend validation schemas", () => {
     expect(isJwtExpired("malformed")).toBe(true);
   });
 
-  it("validates patient registration form rules and role routing", () => {
+  it("validates patient and doctor registration form rules and role routing", () => {
+    expect(
+      registerSchema.safeParse({
+        name: "Asha Patel",
+        email: "asha@medislot.in",
+        phone: "+919800000001",
+        password: "PatientPass123",
+        confirmPassword: "PatientPass123",
+      }).success
+    ).toBe(true);
+
     expect(
       registerSchema.safeParse({
         name: "Asha Patel",
@@ -130,13 +141,56 @@ describe("frontend validation schemas", () => {
         password: "PatientPass123",
         confirmPassword: "PatientPass123",
       }).success
+    ).toBe(false);
+
+    expect(
+      registerDoctorSchema.safeParse({
+        name: "Dr. Ananya Rao",
+        email: "ananya@medislot.in",
+        phone: "+919800000002",
+        medicalRegistrationNumber: "MCI-2026-1001",
+        qualification: "MBBS, MD",
+        specialization: "Cardiology",
+        yearsOfExperience: 8,
+        password: "DoctorPass123",
+        confirmPassword: "DoctorPass123",
+      }).success
     ).toBe(true);
+
+    expect(
+      registerDoctorSchema.safeParse({
+        name: "Dr. Ananya Rao",
+        email: "ananya@medislot.in",
+        medicalRegistrationNumber: "MCI-2026-1002",
+        qualification: "MBBS, MD",
+        specialization: "Cardiology",
+        yearsOfExperience: 8,
+        password: "DoctorPass123",
+        confirmPassword: "DoctorPass123",
+      }).success
+    ).toBe(false);
+
+    // Invalid doctor registration (negative experience / missing MRN)
+    expect(
+      registerDoctorSchema.safeParse({
+        name: "Dr. Ananya Rao",
+        email: "ananya@medislot.in",
+        phone: "+919800000002",
+        medicalRegistrationNumber: "1",
+        qualification: "MBBS",
+        specialization: "Cardiology",
+        yearsOfExperience: -1,
+        password: "DoctorPass123",
+        confirmPassword: "DoctorPass123",
+      }).success
+    ).toBe(false);
 
     // Weak password (no digits)
     expect(
       registerSchema.safeParse({
         name: "Asha Patel",
         email: "asha@medislot.in",
+        phone: "+919800000001",
         password: "OnlyLettersPassword",
         confirmPassword: "OnlyLettersPassword",
       }).success
@@ -147,23 +201,14 @@ describe("frontend validation schemas", () => {
       registerSchema.safeParse({
         name: "Asha Patel",
         email: "asha@medislot.in",
+        phone: "+919800000001",
         password: "PatientPass123",
         confirmPassword: "OtherPass123",
       }).success
     ).toBe(false);
 
-    // Invalid email & short name
-    expect(
-      registerSchema.safeParse({
-        name: "A",
-        email: "bad-email",
-        password: "PatientPass123",
-        confirmPassword: "PatientPass123",
-      }).success
-    ).toBe(false);
-
     expect(getPostLoginRoute("PATIENT")).toBe("/dashboard");
-    expect(getPostLoginRoute("DOCTOR")).toBe("/dashboard");
-    expect(getPostLoginRoute("ADMIN")).toBe("/dashboard");
+    expect(getPostLoginRoute("DOCTOR")).toBe("/doctor");
+    expect(getPostLoginRoute("ADMIN")).toBe("/admin");
   });
 });

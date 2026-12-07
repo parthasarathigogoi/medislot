@@ -75,6 +75,7 @@ describe("frontend api client", () => {
     const regOk = await api.register({
       name: "Asha",
       email: "asha@medislot.in",
+      phone: "+919800000001",
       password: "PatientPass123",
       confirmPassword: "PatientPass123",
     });
@@ -92,9 +93,44 @@ describe("frontend api client", () => {
       api.register({
         name: "Asha",
         email: "asha@medislot.in",
+        phone: "+919800000001",
         password: "PatientPass123",
         confirmPassword: "PatientPass123",
       })
     ).rejects.toMatchObject({ status: 409, code: "EMAIL_ALREADY_EXISTS" });
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          user: { userId: "usr_doc_1", name: "Dr. Rao", email: "rao@medislot.in", role: "DOCTOR", accountStatus: "PENDING_APPROVAL", mobile: "+919800000002", createdAt: "" },
+          message: "Doctor registration submitted.",
+        }),
+        { status: 201 }
+      )
+    );
+    const docReg = await api.registerDoctor({
+      name: "Dr. Rao",
+      email: "rao@medislot.in",
+      phone: "+919800000002",
+      medicalRegistrationNumber: "MCI-2026-1001",
+      qualification: "MBBS, MD",
+      specialization: "Cardiology",
+      yearsOfExperience: 8,
+      password: "DoctorPass123",
+      confirmPassword: "DoctorPass123",
+    });
+    expect(docReg.user.accountStatus).toBe("PENDING_APPROVAL");
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          user: { userId: "usr_doc_1", role: "DOCTOR", accountStatus: "APPROVED" },
+          message: "Doctor approved.",
+        }),
+        { status: 200 }
+      )
+    );
+    const approved = await api.adminApproveDoctor("admin-jwt", "usr_doc_1", "APPROVED");
+    expect(approved.user.accountStatus).toBe("APPROVED");
   });
 });

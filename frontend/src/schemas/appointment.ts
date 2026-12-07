@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { UserRole } from "@/types/medislot";
 
 export const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
 export const ID_PROOF_MIME_TYPES = ["application/pdf", "image/jpeg"] as const;
@@ -57,6 +58,20 @@ export function validatePrescriptionFile(
   return null;
 }
 
+const phoneSchema = z
+  .string()
+  .trim()
+  .regex(/^\+?[0-9]{10,15}$/, "Enter a valid phone number (10-15 digits)");
+
+const strongPasswordSchema = z
+  .string()
+  .min(8, "Password must be at least 8 characters")
+  .max(128, "Password is too long")
+  .regex(
+    /^(?=.*[A-Za-z])(?=.*\d).+$/,
+    "Password must include at least one letter and one number"
+  );
+
 export const loginSchema = z.object({
   email: z
     .string()
@@ -83,14 +98,8 @@ export const registerSchema = z
       .trim()
       .min(1, "Email address is required")
       .email("Enter a valid email address"),
-    password: z
-      .string()
-      .min(8, "Password must be at least 8 characters")
-      .max(128, "Password is too long")
-      .regex(
-        /^(?=.*[A-Za-z])(?=.*\d).+$/,
-        "Password must include at least one letter and one number"
-      ),
+    phone: phoneSchema,
+    password: strongPasswordSchema,
     confirmPassword: z
       .string()
       .min(1, "Please confirm your password")
@@ -103,12 +112,62 @@ export const registerSchema = z
 
 export type RegisterFormValues = z.infer<typeof registerSchema>;
 
-export function getPostLoginRoute(role: "PATIENT" | "DOCTOR" | "ADMIN"): string {
+export const registerDoctorSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(2, "Full name must be at least 2 characters")
+      .max(80, "Full name is too long"),
+    email: z
+      .string()
+      .trim()
+      .min(1, "Email address is required")
+      .email("Enter a valid email address"),
+    phone: phoneSchema,
+    medicalRegistrationNumber: z
+      .string()
+      .trim()
+      .min(4, "Medical registration number must be at least 4 characters")
+      .max(60, "Medical registration number is too long")
+      .regex(
+        /^[A-Za-z0-9/_-]+$/,
+        "Medical registration number may only contain letters, numbers, -, _, /"
+      ),
+    qualification: z
+      .string()
+      .trim()
+      .min(2, "Qualification is required")
+      .max(100, "Qualification is too long"),
+    specialization: z
+      .string()
+      .trim()
+      .min(2, "Specialization is required")
+      .max(100, "Specialization is too long"),
+    yearsOfExperience: z
+      .number({ error: "Enter valid years of experience" })
+      .int("Years of experience must be a whole number")
+      .min(0, "Years of experience cannot be negative")
+      .max(70, "Years of experience cannot exceed 70"),
+    password: strongPasswordSchema,
+    confirmPassword: z
+      .string()
+      .min(1, "Please confirm your password")
+      .max(128, "Password is too long"),
+  })
+  .refine((data) => data.password === data.confirmPassword, {
+    message: "Passwords do not match",
+    path: ["confirmPassword"],
+  });
+
+export type RegisterDoctorFormValues = z.infer<typeof registerDoctorSchema>;
+
+export function getPostLoginRoute(role: UserRole): string {
   switch (role) {
     case "ADMIN":
-      return "/dashboard";
+      return "/admin";
     case "DOCTOR":
-      return "/dashboard";
+      return "/doctor";
     case "PATIENT":
     default:
       return "/dashboard";

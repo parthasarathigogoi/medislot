@@ -40,19 +40,41 @@ function makeAuthEvent(authorization?: string): APIGatewayRequestAuthorizerEvent
 describe("JWT Lambda authorizer", () => {
   const authorizer = createAuthorizer(SECRET);
 
-  it("authorizes valid HS256 JWT tokens and attaches sub/role/name context", async () => {
-    const token = jwt.sign(
-      { sub: "pat_1", role: "PATIENT", name: "Asha Patel" },
+  it("authorizes valid HS256 JWT tokens and rejects pending/rejected doctors", async () => {
+    const patientToken = jwt.sign(
+      { sub: "pat_1", role: "PATIENT", name: "Asha Patel", accountStatus: "ACTIVE" },
       SECRET,
       { algorithm: "HS256", expiresIn: 3600 }
     );
-    const res = await authorizer(makeAuthEvent(`Bearer ${token}`));
+    const res = await authorizer(makeAuthEvent(`Bearer ${patientToken}`));
     expect(res.isAuthorized).toBe(true);
     expect(res.context).toEqual({
       sub: "pat_1",
       role: "PATIENT",
       name: "Asha Patel",
+      accountStatus: "ACTIVE",
     });
+
+    const approvedDoc = jwt.sign(
+      { sub: "doc_1", role: "DOCTOR", name: "Dr. Rao", accountStatus: "APPROVED" },
+      SECRET,
+      { algorithm: "HS256", expiresIn: 3600 }
+    );
+    expect((await authorizer(makeAuthEvent(`Bearer ${approvedDoc}`))).isAuthorized).toBe(true);
+
+    const pendingDoc = jwt.sign(
+      { sub: "doc_2", role: "DOCTOR", name: "Dr. Pending", accountStatus: "PENDING_APPROVAL" },
+      SECRET,
+      { algorithm: "HS256", expiresIn: 3600 }
+    );
+    expect((await authorizer(makeAuthEvent(`Bearer ${pendingDoc}`))).isAuthorized).toBe(false);
+
+    const rejectedDoc = jwt.sign(
+      { sub: "doc_3", role: "DOCTOR", name: "Dr. Rejected", accountStatus: "REJECTED" },
+      SECRET,
+      { algorithm: "HS256", expiresIn: 3600 }
+    );
+    expect((await authorizer(makeAuthEvent(`Bearer ${rejectedDoc}`))).isAuthorized).toBe(false);
   });
 
   it("denies missing, expired, wrong-secret, and invalid-role tokens", async () => {

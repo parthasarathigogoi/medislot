@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { CalendarPlus, LayoutDashboard, ShieldAlert, X } from "lucide-react";
+import {
+  CalendarPlus,
+  LayoutDashboard,
+  ShieldAlert,
+  Stethoscope,
+  X,
+} from "lucide-react";
 import { useMediSlot } from "@/lib/session";
-
-const baseNav = [
-  { href: "/dashboard", label: "Dashboard", Icon: LayoutDashboard },
-  { href: "/appointments", label: "Appointments", Icon: CalendarPlus },
-];
 
 export function Sidebar({
   open,
@@ -23,8 +24,20 @@ export function Sidebar({
 
   const nav =
     user?.role === "ADMIN"
-      ? [...baseNav, { href: "/admin", label: "Admin", Icon: ShieldAlert }]
-      : baseNav;
+      ? [
+          { href: "/admin", label: "Admin Console", Icon: ShieldAlert },
+          { href: "/dashboard", label: "Clinic Schedule", Icon: LayoutDashboard },
+          { href: "/appointments", label: "Appointments", Icon: CalendarPlus },
+        ]
+      : user?.role === "DOCTOR"
+        ? [
+            { href: "/doctor", label: "Doctor Dashboard", Icon: Stethoscope },
+            { href: "/appointments", label: "Appointments", Icon: CalendarPlus },
+          ]
+        : [
+            { href: "/dashboard", label: "Dashboard", Icon: LayoutDashboard },
+            { href: "/appointments", label: "Appointments", Icon: CalendarPlus },
+          ];
 
   const content = (
     <div className="space-y-2 p-4">

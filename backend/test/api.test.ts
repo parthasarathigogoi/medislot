@@ -55,6 +55,9 @@ function createInMemoryDeps() {
     if (condition === `attribute_not_exists(${pk})`) {
       return !existing;
     }
+    if (condition === `attribute_exists(${pk})`) {
+      return Boolean(existing);
+    }
     if (condition === "#s IN (:b,:f)") {
       return (
         existing?.status === values?.[":b"] ||
@@ -342,6 +345,7 @@ describe("MediSlot API integration & security suite", () => {
       email: "asha@medislot.in",
       passwordHash,
       role: "PATIENT",
+      accountStatus: "ACTIVE",
       mobile: "+919800000001",
     });
     store.usersTable.set("pat_2", {
@@ -350,6 +354,7 @@ describe("MediSlot API integration & security suite", () => {
       email: "rohan@medislot.in",
       passwordHash,
       role: "PATIENT",
+      accountStatus: "ACTIVE",
       mobile: "+919800000002",
     });
     store.usersTable.set("doc_1", {
@@ -358,6 +363,8 @@ describe("MediSlot API integration & security suite", () => {
       email: "ananya@medislot.in",
       passwordHash,
       role: "DOCTOR",
+      accountStatus: "APPROVED",
+      medicalRegistrationNumber: "MCI-DOC-101",
       mobile: "+919800000003",
     });
     store.usersTable.set("doc_2", {
@@ -366,6 +373,8 @@ describe("MediSlot API integration & security suite", () => {
       email: "vikram@medislot.in",
       passwordHash,
       role: "DOCTOR",
+      accountStatus: "APPROVED",
+      medicalRegistrationNumber: "MCI-DOC-102",
       mobile: "+919800000004",
     });
     store.usersTable.set("adm_1", {
@@ -374,6 +383,7 @@ describe("MediSlot API integration & security suite", () => {
       email: "admin@medislot.in",
       passwordHash,
       role: "ADMIN",
+      accountStatus: "ACTIVE",
       mobile: "+919800000005",
     });
 
@@ -395,11 +405,11 @@ describe("MediSlot API integration & security suite", () => {
       now: () => FIXED_NOW,
     });
 
-    patient1Token = jwt.sign({ sub: "pat_1", role: "PATIENT", name: "Asha Patel" }, JWT_SECRET, { algorithm: "HS256", expiresIn: 3600 });
-    patient2Token = jwt.sign({ sub: "pat_2", role: "PATIENT", name: "Rohan Verma" }, JWT_SECRET, { algorithm: "HS256", expiresIn: 3600 });
-    doctor1Token = jwt.sign({ sub: "doc_1", role: "DOCTOR", name: "Dr. Ananya Rao" }, JWT_SECRET, { algorithm: "HS256", expiresIn: 3600 });
-    doctor2Token = jwt.sign({ sub: "doc_2", role: "DOCTOR", name: "Dr. Vikram Mehta" }, JWT_SECRET, { algorithm: "HS256", expiresIn: 3600 });
-    adminToken = jwt.sign({ sub: "adm_1", role: "ADMIN", name: "Clinic Admin" }, JWT_SECRET, { algorithm: "HS256", expiresIn: 3600 });
+    patient1Token = jwt.sign({ sub: "pat_1", role: "PATIENT", name: "Asha Patel", accountStatus: "ACTIVE" }, JWT_SECRET, { algorithm: "HS256", expiresIn: 3600 });
+    patient2Token = jwt.sign({ sub: "pat_2", role: "PATIENT", name: "Rohan Verma", accountStatus: "ACTIVE" }, JWT_SECRET, { algorithm: "HS256", expiresIn: 3600 });
+    doctor1Token = jwt.sign({ sub: "doc_1", role: "DOCTOR", name: "Dr. Ananya Rao", accountStatus: "APPROVED" }, JWT_SECRET, { algorithm: "HS256", expiresIn: 3600 });
+    doctor2Token = jwt.sign({ sub: "doc_2", role: "DOCTOR", name: "Dr. Vikram Mehta", accountStatus: "APPROVED" }, JWT_SECRET, { algorithm: "HS256", expiresIn: 3600 });
+    adminToken = jwt.sign({ sub: "adm_1", role: "ADMIN", name: "Clinic Admin", accountStatus: "ACTIVE" }, JWT_SECRET, { algorithm: "HS256", expiresIn: 3600 });
   });
 
   describe("1. Authentication & Role-Based Security", () => {
@@ -927,6 +937,7 @@ describe("MediSlot API integration & security suite", () => {
             body: {
               name: "  Meera Nair  ",
               email: "  Meera.Nair@MediSlot.in ",
+              phone: "+919811112233",
               password: "PatientPass123",
               confirmPassword: "PatientPass123",
             },
@@ -937,7 +948,9 @@ describe("MediSlot API integration & security suite", () => {
       expect(reg.status).toBe(201);
       expect(reg.body.user.name).toBe("Meera Nair");
       expect(reg.body.user.email).toBe("meera.nair@medislot.in");
+      expect(reg.body.user.phone).toBe("+919811112233");
       expect(reg.body.user.role).toBe("PATIENT");
+      expect(reg.body.user.accountStatus).toBe("ACTIVE");
       expect(reg.body.user.passwordHash).toBeUndefined();
 
       // Stored password must be BCrypt-hashed, not plaintext.
@@ -964,6 +977,7 @@ describe("MediSlot API integration & security suite", () => {
       expect(loginRes.status).toBe(200);
       expect(loginRes.body.token).toBeTruthy();
       expect(loginRes.body.user.role).toBe("PATIENT");
+      expect(loginRes.body.user.accountStatus).toBe("ACTIVE");
 
       // Newly issued JWT works against protected endpoints.
       const apptsRes = parseRes(
@@ -982,6 +996,7 @@ describe("MediSlot API integration & security suite", () => {
             body: {
               name: "Duplicate Asha",
               email: "ASHA@medislot.in",
+              phone: "+919811112244",
               password: "PatientPass123",
               confirmPassword: "PatientPass123",
             },
@@ -998,6 +1013,7 @@ describe("MediSlot API integration & security suite", () => {
             body: {
               name: "Concurrent One",
               email: "race.patient@medislot.in",
+              phone: "+919811112255",
               password: "PatientPass123",
               confirmPassword: "PatientPass123",
             },
@@ -1008,6 +1024,7 @@ describe("MediSlot API integration & security suite", () => {
             body: {
               name: "Concurrent Two",
               email: "race.patient@medislot.in",
+              phone: "+919811112266",
               password: "PatientPass123",
               confirmPassword: "PatientPass123",
             },
@@ -1026,6 +1043,7 @@ describe("MediSlot API integration & security suite", () => {
             body: {
               name: "Valid Name",
               email: "not-an-email",
+              phone: "+919811112277",
               password: "PatientPass123",
               confirmPassword: "PatientPass123",
             },
@@ -1040,6 +1058,7 @@ describe("MediSlot API integration & security suite", () => {
             body: {
               name: "Valid Name",
               email: "weak1@medislot.in",
+              phone: "+919811112277",
               password: "Pass1",
               confirmPassword: "Pass1",
             },
@@ -1054,6 +1073,7 @@ describe("MediSlot API integration & security suite", () => {
             body: {
               name: "Valid Name",
               email: "weak2@medislot.in",
+              phone: "+919811112277",
               password: "OnlyLettersPassword",
               confirmPassword: "OnlyLettersPassword",
             },
@@ -1068,6 +1088,7 @@ describe("MediSlot API integration & security suite", () => {
             body: {
               name: "Valid Name",
               email: "mismatch@medislot.in",
+              phone: "+919811112277",
               password: "PatientPass123",
               confirmPassword: "DifferentPass123",
             },
@@ -1084,6 +1105,21 @@ describe("MediSlot API integration & security suite", () => {
         )
       );
       expect(missing.status).toBe(400);
+
+      const missingPhone = parseRes(
+        await apiHandler(
+          makeEvent("POST", "/auth/register", {
+            body: {
+              name: "Phone Required",
+              email: "missing.phone@medislot.in",
+              password: "PatientPass123",
+              confirmPassword: "PatientPass123",
+            },
+          })
+        )
+      );
+      expect(missingPhone.status).toBe(400);
+      expect(missingPhone.body.error.details.fieldErrors.phone).toBeDefined();
     });
 
     it("blocks role escalation attempts (ADMIN / DOCTOR / PATIENT supplied by client)", async () => {
@@ -1094,6 +1130,7 @@ describe("MediSlot API integration & security suite", () => {
               body: {
                 name: "Escalation Attempt",
                 email: `esc_${attemptedRole.toLowerCase()}@medislot.in`,
+                phone: "+919811112288",
                 password: "PatientPass123",
                 confirmPassword: "PatientPass123",
                 role: attemptedRole,
@@ -1104,6 +1141,350 @@ describe("MediSlot API integration & security suite", () => {
         expect(res.status).toBe(403);
         expect(res.body.error.code).toBe("ROLE_NOT_ALLOWED");
       }
+    });
+  });
+
+  describe("7. Doctor Registration, Approval Workflow & Admin RBAC", () => {
+    const doctorPayload = (overrides: Record<string, unknown> = {}) => ({
+      name: "Dr. Kavya Menon",
+      email: "kavya.menon@medislot.in",
+      phone: "+919822223344",
+      medicalRegistrationNumber: "MCI-2026-8891",
+      qualification: "MBBS, MD",
+      specialization: "Dermatology",
+      yearsOfExperience: 7,
+      password: "DoctorPass123",
+      confirmPassword: "DoctorPass123",
+      ...overrides,
+    });
+
+    it("registers a doctor as PENDING_APPROVAL, blocks pending login/APIs, then permits login after admin approval", async () => {
+      const reg = parseRes(
+        await apiHandler(
+          makeEvent("POST", "/auth/register/doctor", {
+            body: doctorPayload(),
+          })
+        )
+      );
+      expect(reg.status).toBe(201);
+      expect(reg.body.user.role).toBe("DOCTOR");
+      expect(reg.body.user.accountStatus).toBe("PENDING_APPROVAL");
+      expect(reg.body.user.medicalRegistrationNumber).toBe("MCI-2026-8891");
+      expect(reg.body.user.passwordHash).toBeUndefined();
+
+      const doctorId = reg.body.user.userId;
+
+      // Pending doctor cannot sign in
+      const pendingLogin = parseRes(
+        await apiHandler(
+          makeEvent("POST", "/auth/login", {
+            body: {
+              email: "kavya.menon@medislot.in",
+              password: "DoctorPass123",
+            },
+          })
+        )
+      );
+      expect(pendingLogin.status).toBe(403);
+      expect(pendingLogin.body.error.code).toBe("DOCTOR_PENDING_APPROVAL");
+      expect(pendingLogin.body.token).toBeUndefined();
+
+      // Pending doctor is excluded from public /doctors directory and cannot be booked
+      const dirBefore = parseRes(
+        await apiHandler(makeEvent("GET", "/doctors", { token: patient1Token }))
+      );
+      expect(dirBefore.body.items.some((d: { userId: string }) => d.userId === doctorId)).toBe(false);
+
+      const bookPending = parseRes(
+        await apiHandler(
+          makeEvent("POST", "/appointments", {
+            token: patient1Token,
+            body: {
+              doctorId,
+              appointmentDate: "2026-12-10",
+              appointmentTime: "10:00",
+            },
+          })
+        )
+      );
+      expect(bookPending.status).toBe(400);
+
+      // Even with a forged/stale token, Lambda actor() rejects pending doctor
+      const forgedPendingToken = jwt.sign(
+        {
+          sub: doctorId,
+          role: "DOCTOR",
+          name: "Dr. Kavya Menon",
+          accountStatus: "APPROVED",
+        },
+        JWT_SECRET,
+        { algorithm: "HS256", expiresIn: 3600 }
+      );
+      const blockedApi = parseRes(
+        await apiHandler(
+          makeEvent("GET", "/appointments", { token: forgedPendingToken })
+        )
+      );
+      expect(blockedApi.status).toBe(403);
+      expect(blockedApi.body.error.code).toBe("DOCTOR_NOT_APPROVED");
+
+      // Admin lists pending doctors and approves Dr. Kavya
+      const pendingList = parseRes(
+        await apiHandler(
+          makeEvent("GET", "/admin/doctors", {
+            token: adminToken,
+            query: { status: "PENDING_APPROVAL" },
+          })
+        )
+      );
+      expect(pendingList.status).toBe(200);
+      expect(pendingList.body.items).toHaveLength(1);
+      expect(pendingList.body.items[0].userId).toBe(doctorId);
+      expect(pendingList.body.items[0].passwordHash).toBeUndefined();
+
+      const approve = parseRes(
+        await apiHandler(
+          makeEvent("PATCH", `/admin/doctors/${doctorId}/approval`, {
+            token: adminToken,
+            body: { decision: "APPROVED", notes: "Verified MCI registration" },
+          })
+        )
+      );
+      expect(approve.status).toBe(200);
+      expect(approve.body.user.accountStatus).toBe("APPROVED");
+
+      // Approved doctor can now sign in and access doctor appointments
+      const approvedLogin = parseRes(
+        await apiHandler(
+          makeEvent("POST", "/auth/login", {
+            body: {
+              email: "kavya.menon@medislot.in",
+              password: "DoctorPass123",
+            },
+          })
+        )
+      );
+      expect(approvedLogin.status).toBe(200);
+      expect(approvedLogin.body.token).toBeTruthy();
+      expect(approvedLogin.body.user.accountStatus).toBe("APPROVED");
+
+      const docAppts = parseRes(
+        await apiHandler(
+          makeEvent("GET", "/appointments", {
+            token: approvedLogin.body.token,
+          })
+        )
+      );
+      expect(docAppts.status).toBe(200);
+
+      // If admin later rejects the doctor, login AND existing JWTs are blocked immediately
+      const reject = parseRes(
+        await apiHandler(
+          makeEvent("PATCH", `/admin/doctors/${doctorId}/approval`, {
+            token: adminToken,
+            body: { decision: "REJECTED", notes: "License expired" },
+          })
+        )
+      );
+      expect(reject.status).toBe(200);
+      expect(reject.body.user.accountStatus).toBe("REJECTED");
+
+      const rejectedLogin = parseRes(
+        await apiHandler(
+          makeEvent("POST", "/auth/login", {
+            body: {
+              email: "kavya.menon@medislot.in",
+              password: "DoctorPass123",
+            },
+          })
+        )
+      );
+      expect(rejectedLogin.status).toBe(403);
+      expect(rejectedLogin.body.error.code).toBe("DOCTOR_REJECTED");
+
+      const revokedTokenUse = parseRes(
+        await apiHandler(
+          makeEvent("GET", "/appointments", {
+            token: approvedLogin.body.token,
+          })
+        )
+      );
+      expect(revokedTokenUse.status).toBe(403);
+      expect(revokedTokenUse.body.error.code).toBe("DOCTOR_NOT_APPROVED");
+    });
+
+    it("prevents duplicate emails and duplicate medical registration numbers (case-insensitive & concurrent)", async () => {
+      const first = parseRes(
+        await apiHandler(
+          makeEvent("POST", "/auth/register/doctor", {
+            body: doctorPayload({
+              email: "doc.unique1@medislot.in",
+              medicalRegistrationNumber: "MCI-2026-9001",
+            }),
+          })
+        )
+      );
+      expect(first.status).toBe(201);
+
+      // Duplicate email
+      const dupEmail = parseRes(
+        await apiHandler(
+          makeEvent("POST", "/auth/register/doctor", {
+            body: doctorPayload({
+              email: "DOC.UNIQUE1@medislot.in",
+              medicalRegistrationNumber: "MCI-2026-9002",
+            }),
+          })
+        )
+      );
+      expect(dupEmail.status).toBe(409);
+      expect(dupEmail.body.error.code).toBe("EMAIL_ALREADY_EXISTS");
+
+      // Duplicate medical registration number (case-insensitive)
+      const dupMrn = parseRes(
+        await apiHandler(
+          makeEvent("POST", "/auth/register/doctor", {
+            body: doctorPayload({
+              email: "doc.unique2@medislot.in",
+              medicalRegistrationNumber: "mci-2026-9001",
+            }),
+          })
+        )
+      );
+      expect(dupMrn.status).toBe(409);
+      expect(dupMrn.body.error.code).toBe("MEDICAL_REGISTRATION_EXISTS");
+
+      // Concurrent duplicate MRN registration race
+      const [race1, race2] = await Promise.all([
+        apiHandler(
+          makeEvent("POST", "/auth/register/doctor", {
+            body: doctorPayload({
+              email: "race.doc1@medislot.in",
+              medicalRegistrationNumber: "MCI-RACE-777",
+            }),
+          })
+        ),
+        apiHandler(
+          makeEvent("POST", "/auth/register/doctor", {
+            body: doctorPayload({
+              email: "race.doc2@medislot.in",
+              medicalRegistrationNumber: "MCI-RACE-777",
+            }),
+          })
+        ),
+      ]);
+      expect([parseRes(race1).status, parseRes(race2).status].sort()).toEqual([
+        201, 409,
+      ]);
+    });
+
+    it("requires a valid phone number for doctor registration", async () => {
+      const { phone: _phone, ...withoutPhone } = doctorPayload({
+        email: "missing.doctor.phone@medislot.in",
+        medicalRegistrationNumber: "MCI-2026-NOPHONE",
+      });
+      const missingPhone = parseRes(
+        await apiHandler(
+          makeEvent("POST", "/auth/register/doctor", { body: withoutPhone })
+        )
+      );
+      expect(missingPhone.status).toBe(400);
+      expect(missingPhone.body.error.details.fieldErrors.phone).toBeDefined();
+
+      const invalidPhone = parseRes(
+        await apiHandler(
+          makeEvent("POST", "/auth/register/doctor", {
+            body: doctorPayload({
+              email: "invalid.doctor.phone@medislot.in",
+              medicalRegistrationNumber: "MCI-2026-BADPHONE",
+              phone: "not-a-phone",
+            }),
+          })
+        )
+      );
+      expect(invalidPhone.status).toBe(400);
+      expect(invalidPhone.body.error.details.fieldErrors.phone).toBeDefined();
+    });
+
+    it("blocks doctor role escalation and restricts admin approval and admin creation to ADMIN users", async () => {
+      const esc = parseRes(
+        await apiHandler(
+          makeEvent("POST", "/auth/register/doctor", {
+            body: doctorPayload({ role: "ADMIN" }),
+          })
+        )
+      );
+      expect(esc.status).toBe(403);
+      expect(esc.body.error.code).toBe("ROLE_NOT_ALLOWED");
+
+      // Patient and Doctor cannot list/approve doctors or create admins
+      for (const nonAdminToken of [patient1Token, doctor1Token]) {
+        const listRes = parseRes(
+          await apiHandler(
+            makeEvent("GET", "/admin/doctors", { token: nonAdminToken })
+          )
+        );
+        expect(listRes.status).toBe(403);
+
+        const approveRes = parseRes(
+          await apiHandler(
+            makeEvent("PATCH", "/admin/doctors/doc_1/approval", {
+              token: nonAdminToken,
+              body: { decision: "REJECTED" },
+            })
+          )
+        );
+        expect(approveRes.status).toBe(403);
+
+        const createAdminRes = parseRes(
+          await apiHandler(
+            makeEvent("POST", "/admin/users", {
+              token: nonAdminToken,
+              body: {
+                name: "Rogue Admin",
+                email: "rogue.admin@medislot.in",
+                phone: "+919899990000",
+                password: "AdminPass123",
+                confirmPassword: "AdminPass123",
+              },
+            })
+          )
+        );
+        expect(createAdminRes.status).toBe(403);
+      }
+
+      // Existing Admin can create another Admin account, and that new Admin can sign in
+      const newAdmin = parseRes(
+        await apiHandler(
+          makeEvent("POST", "/admin/users", {
+            token: adminToken,
+            body: {
+              name: "Second Admin",
+              email: "second.admin@medislot.in",
+              phone: "+919899990001",
+              password: "AdminPass123",
+              confirmPassword: "AdminPass123",
+            },
+          })
+        )
+      );
+      expect(newAdmin.status).toBe(201);
+      expect(newAdmin.body.user.role).toBe("ADMIN");
+      expect(newAdmin.body.user.accountStatus).toBe("ACTIVE");
+      expect(newAdmin.body.user.passwordHash).toBeUndefined();
+
+      const newAdminLogin = parseRes(
+        await apiHandler(
+          makeEvent("POST", "/auth/login", {
+            body: {
+              email: "second.admin@medislot.in",
+              password: "AdminPass123",
+            },
+          })
+        )
+      );
+      expect(newAdminLogin.status).toBe(200);
+      expect(newAdminLogin.body.user.role).toBe("ADMIN");
     });
   });
 });

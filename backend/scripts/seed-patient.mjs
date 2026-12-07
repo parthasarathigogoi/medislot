@@ -182,8 +182,10 @@ async function main() {
         email,
         passwordHash,
         role: "PATIENT",
-        ...(mobile ? { mobile } : {}),
+        accountStatus: "ACTIVE",
+        ...(mobile ? { phone: mobile, mobile } : {}),
         createdAt,
+        updatedAt: createdAt,
       },
       ConditionExpression: "attribute_not_exists(userId)",
     })

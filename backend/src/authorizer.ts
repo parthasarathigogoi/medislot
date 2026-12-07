@@ -6,8 +6,19 @@ import jwt from "jsonwebtoken";
 import { getJwtSecret } from "./secrets.js";
 
 type Role = "PATIENT" | "DOCTOR" | "ADMIN";
-type Claims = { sub: string; role: Role; name: string };
-type AuthorizerContext = { sub: string; role: string; name: string };
+type AccountStatus = "ACTIVE" | "PENDING_APPROVAL" | "APPROVED" | "REJECTED";
+type Claims = {
+  sub: string;
+  role: Role;
+  name: string;
+  accountStatus?: AccountStatus;
+};
+type AuthorizerContext = {
+  sub: string;
+  role: string;
+  name: string;
+  accountStatus: string;
+};
 
 const ROLES: readonly Role[] = ["PATIENT", "DOCTOR", "ADMIN"];
 
@@ -23,7 +34,7 @@ export function createAuthorizer(jwtSecret: string) {
     if (!token) {
       return {
         isAuthorized: false,
-        context: { sub: "", role: "", name: "" },
+        context: { sub: "", role: "", name: "", accountStatus: "" },
       };
     }
 
@@ -35,7 +46,24 @@ export function createAuthorizer(jwtSecret: string) {
       if (!decoded.sub || !ROLES.includes(decoded.role)) {
         return {
           isAuthorized: false,
-          context: { sub: "", role: "", name: "" },
+          context: { sub: "", role: "", name: "", accountStatus: "" },
+        };
+      }
+
+      if (
+        decoded.role === "DOCTOR" &&
+        decoded.accountStatus !== "APPROVED"
+      ) {
+        return {
+          isAuthorized: false,
+          context: { sub: "", role: "", name: "", accountStatus: "" },
+        };
+      }
+
+      if (decoded.accountStatus === "REJECTED") {
+        return {
+          isAuthorized: false,
+          context: { sub: "", role: "", name: "", accountStatus: "" },
         };
       }
 
@@ -45,12 +73,13 @@ export function createAuthorizer(jwtSecret: string) {
           sub: decoded.sub,
           role: decoded.role,
           name: decoded.name ?? "",
+          accountStatus: decoded.accountStatus ?? "ACTIVE",
         },
       };
     } catch {
       return {
         isAuthorized: false,
-        context: { sub: "", role: "", name: "" },
+        context: { sub: "", role: "", name: "", accountStatus: "" },
       };
     }
   };

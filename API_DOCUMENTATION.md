@@ -4,17 +4,48 @@ The SAM HTTP API runs in `ap-south-1`. All requests and responses are JSON. Erro
 
 ## Authentication
 
+### `POST /auth/register` (Public — Patient Self-Registration)
+
+Body: `{ "name": "Asha Patel", "email": "asha@example.com", "phone": "+919800000001", "password": "<8+ chars with letter & digit>", "confirmPassword": "<matching>" }`.
+
+- Normalizes `email` to lowercase and hashes the password with BCrypt (12 rounds).
+- Always assigns `role: "PATIENT"` and `accountStatus: "ACTIVE"`. Supplying `role` or `accountStatus` is rejected with `403 ROLE_NOT_ALLOWED`.
+- Prevents duplicate emails using `email-index` plus conditional `PutItem` (`409 EMAIL_ALREADY_EXISTS`).
+- Returns `201 Created` with safe user profile (never exposes `passwordHash`).
+
+### `POST /auth/register/doctor` (Public — Doctor Self-Registration)
+
+Body: `{ "name": "Dr. Kavya Menon", "email": "kavya@example.com", "phone": "+919822223344", "medicalRegistrationNumber": "MCI-2026-8891", "qualification": "MBBS, MD", "specialization": "Dermatology", "yearsOfExperience": 7, "password": "<8+ chars with letter & digit>", "confirmPassword": "<matching>" }`.
+
+- Always assigns `role: "DOCTOR"` and `accountStatus: "PENDING_APPROVAL"`. Supplying `role` or `accountStatus` is rejected with `403 ROLE_NOT_ALLOWED`.
+- Prevents duplicate emails (`409 EMAIL_ALREADY_EXISTS`) and duplicate medical registration numbers (`409 MEDICAL_REGISTRATION_EXISTS`) atomically via `TransactWriteItems` across `UsersTable` and `SlotLocksTable` (`MRN#<normalized>`).
+- Pending or rejected doctors cannot sign in or access doctor APIs until approved by an Admin.
+
 ### `POST /auth/login`
 
 Body: `{ "email": "patient@example.com", "password": "at-least-8-characters" }`.
 
-Returns an eight-hour HS256-signed JWT and safe user profile (`passwordHash` is stored only in DynamoDB as BCrypt and never returned). Send the token as `Authorization: Bearer <token>`.
+Returns an eight-hour HS256-signed JWT and safe user profile (`passwordHash` is stored only in DynamoDB as BCrypt and never returned). Doctors with `PENDING_APPROVAL` (`403 DOCTOR_PENDING_APPROVAL`) or `REJECTED` (`403 DOCTOR_REJECTED`) are blocked from signing in. Send the token as `Authorization: Bearer <token>`.
+
+## Admin User & Doctor Approval Management
+
+### `GET /admin/doctors` (Admin only)
+
+Lists doctor accounts and applications (optional `?status=PENDING_APPROVAL|APPROVED|REJECTED`). Returns `403 FORBIDDEN` for non-admin users.
+
+### `PATCH /admin/doctors/{id}/approval` (Admin only)
+
+Body: `{ "decision": "APPROVED" | "REJECTED", "notes"?: "..." }`. Updates the doctor's `accountStatus`. Rejecting an approved doctor immediately blocks both login and existing JWT tokens.
+
+### `POST /admin/users` (Admin only)
+
+Creates an additional `ADMIN` account (`accountStatus: "ACTIVE"`). Body: `{ "name", "email", "phone", "password", "confirmPassword" }`. First admin must be seeded locally via `backend/scripts/seed-admin.mjs`.
 
 ## Appointments
 
 ### `GET /doctors` (Authenticated)
 
-Returns the directory of doctor profiles used by the appointment form. Password hashes are excluded.
+Returns the directory of **approved** doctor profiles (`accountStatus: "APPROVED"`) used by the appointment form. Password hashes are excluded.
 
 ### `POST /appointments` (Patient)
 

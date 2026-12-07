@@ -26,7 +26,17 @@ import {
 import { getJwtSecret } from "./secrets.js";
 
 export type Role = "PATIENT" | "DOCTOR" | "ADMIN";
-export type Claims = { sub: string; role: Role; name: string };
+export type AccountStatus =
+  | "ACTIVE"
+  | "PENDING_APPROVAL"
+  | "APPROVED"
+  | "REJECTED";
+export type Claims = {
+  sub: string;
+  role: Role;
+  name: string;
+  accountStatus?: AccountStatus;
+};
 
 export interface AppDeps {
   ddb: Pick<DynamoDBDocumentClient, "send">;
@@ -73,6 +83,23 @@ const loginSchema = z.object({
   password: z.string().min(8).max(128),
 });
 
+const phoneSchema = z
+  .string()
+  .trim()
+  .regex(
+    /^\+?[0-9]{10,15}$/,
+    "Enter a valid phone number (10-15 digits)"
+  );
+
+const passwordSchema = z
+  .string()
+  .min(8, "Password must be at least 8 characters")
+  .max(128, "Password must be at most 128 characters")
+  .regex(
+    /^(?=.*[A-Za-z])(?=.*\d).+$/,
+    "Password must include at least one letter and one number"
+  );
+
 const registerSchema = z
   .object({
     name: z
@@ -85,14 +112,8 @@ const registerSchema = z
       .trim()
       .email("Enter a valid email address")
       .transform((x) => x.toLowerCase()),
-    password: z
-      .string()
-      .min(8, "Password must be at least 8 characters")
-      .max(128, "Password must be at most 128 characters")
-      .regex(
-        /^(?=.*[A-Za-z])(?=.*\d).+$/,
-        "Password must include at least one letter and one number"
-      ),
+    phone: phoneSchema,
+    password: passwordSchema,
     confirmPassword: z
       .string()
       .min(1, "Please confirm your password")
@@ -103,6 +124,64 @@ const registerSchema = z
     message: "Passwords do not match",
     path: ["confirmPassword"],
   });
+
+const registerDoctorSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(2, "Full name must be at least 2 characters")
+      .max(80, "Full name is too long"),
+    email: z
+      .string()
+      .trim()
+      .email("Enter a valid email address")
+      .transform((x) => x.toLowerCase()),
+    phone: phoneSchema,
+    password: passwordSchema,
+    confirmPassword: z
+      .string()
+      .min(1, "Please confirm your password")
+      .max(128),
+    medicalRegistrationNumber: z
+      .string()
+      .trim()
+      .min(4, "Medical registration number must be at least 4 characters")
+      .max(60, "Medical registration number is too long")
+      .regex(
+        /^[A-Za-z0-9/_-]+$/,
+        "Medical registration number may only contain letters, numbers, -, _, /"
+      ),
+    qualification: z
+      .string()
+      .trim()
+      .min(2, "Qualification is required")
+      .max(100, "Qualification is too long"),
+    specialization: z
+      .string()
+      .trim()
+      .min(2, "Specialization is required")
+      .max(100, "Specialization is too long"),
+    yearsOfExperience: z
+      .number()
+      .int("Years of experience must be a whole number")
+      .min(0, "Years of experience cannot be negative")
+      .max(70, "Years of experience cannot exceed 70"),
+  })
+  .strict()
+  .refine((data) => data.password === data.confirmPassword, {
+    message: "Passwords do not match",
+    path: ["confirmPassword"],
+  });
+
+const doctorApprovalSchema = z
+  .object({
+    decision: z.enum(["APPROVED", "REJECTED"]),
+    notes: z.string().trim().max(300).optional(),
+  })
+  .strict();
+
+const createAdminSchema = registerSchema;
 
 class HttpError extends Error {
   constructor(
@@ -187,28 +266,68 @@ export function createHandler(deps: AppDeps) {
     };
   }
 
-  function actor(event: APIGatewayProxyEventV2, allowed?: readonly Role[]): Claims {
+  async function actor(
+    event: APIGatewayProxyEventV2,
+    allowed?: readonly Role[]
+  ): Promise<Claims> {
     const rawHeader =
       event.headers?.authorization ?? event.headers?.Authorization;
     const match = rawHeader?.match(/^Bearer\s+(\S+)$/i);
     const token = match?.[1];
     if (!token) throw new HttpError(401, "AUTHENTICATION_REQUIRED");
 
+    let decoded: Claims;
     try {
-      const decoded = jwt.verify(token, deps.jwtSecret, {
+      decoded = jwt.verify(token, deps.jwtSecret, {
         algorithms: ["HS256"],
       }) as Claims;
       if (!decoded.sub || !roles.includes(decoded.role)) {
         throw new Error("Invalid claims");
       }
-      if (allowed && !allowed.includes(decoded.role)) {
-        throw new HttpError(403, "FORBIDDEN");
-      }
-      return decoded;
     } catch (e) {
       if (e instanceof HttpError) throw e;
       throw new HttpError(401, "INVALID_TOKEN");
     }
+
+    if (
+      decoded.role === "DOCTOR" &&
+      decoded.accountStatus !== "APPROVED"
+    ) {
+      throw new HttpError(
+        403,
+        "DOCTOR_NOT_APPROVED",
+        undefined,
+        "Doctor account is not approved."
+      );
+    }
+
+    if (decoded.role === "DOCTOR") {
+      const userRes = await deps.ddb.send(
+        new GetCommand({
+          TableName: deps.usersTable,
+          Key: { userId: decoded.sub },
+        })
+      );
+      const userItem = userRes.Item;
+      if (
+        !userItem ||
+        userItem.role !== "DOCTOR" ||
+        userItem.accountStatus !== "APPROVED"
+      ) {
+        throw new HttpError(
+          403,
+          "DOCTOR_NOT_APPROVED",
+          undefined,
+          "Doctor account is not approved."
+        );
+      }
+    }
+
+    if (allowed && !allowed.includes(decoded.role)) {
+      throw new HttpError(403, "FORBIDDEN");
+    }
+
+    return decoded;
   }
 
   async function getAppointment(id: string): Promise<Record<string, unknown>> {
@@ -240,23 +359,42 @@ export function createHandler(deps: AppDeps) {
     return items;
   }
 
-  async function register(event: APIGatewayProxyEventV2) {
+  function rejectClientSuppliedRole(event: APIGatewayProxyEventV2) {
     let rawBody: Record<string, unknown>;
     try {
       rawBody = JSON.parse(event.body ?? "{}") as Record<string, unknown>;
     } catch {
       throw new HttpError(400, "INVALID_JSON");
     }
-
-    if (rawBody && typeof rawBody === "object" && "role" in rawBody) {
+    if (
+      rawBody &&
+      typeof rawBody === "object" &&
+      ("role" in rawBody || "accountStatus" in rawBody)
+    ) {
       throw new HttpError(
         403,
         "ROLE_NOT_ALLOWED",
         undefined,
-        "Self-registration only creates PATIENT accounts; role cannot be specified."
+        "Role and approval status are assigned by the server and cannot be submitted."
       );
     }
+  }
 
+  function userIdFromEmail(email: string): string {
+    const emailDigest = createHash("sha256")
+      .update(email)
+      .digest("hex")
+      .slice(0, 24);
+    return `usr_${emailDigest}`;
+  }
+
+  function sanitizeUser(item: Record<string, unknown>) {
+    const { passwordHash: _ph, ...safe } = item;
+    return safe;
+  }
+
+  async function register(event: APIGatewayProxyEventV2) {
+    rejectClientSuppliedRole(event);
     const body = parse(registerSchema, event);
 
     const existing = await deps.ddb.send(
@@ -277,11 +415,7 @@ export function createHandler(deps: AppDeps) {
       );
     }
 
-    const emailDigest = createHash("sha256")
-      .update(body.email)
-      .digest("hex")
-      .slice(0, 24);
-    const userId = `usr_pat_${emailDigest}`;
+    const userId = userIdFromEmail(body.email);
     const passwordHash = await bcrypt.hash(body.password, 12);
     const createdAt = getNow().toISOString();
 
@@ -293,9 +427,13 @@ export function createHandler(deps: AppDeps) {
             userId,
             name: body.name,
             email: body.email,
+            phone: body.phone,
+            mobile: body.phone,
             passwordHash,
             role: "PATIENT",
+            accountStatus: "ACTIVE",
             createdAt,
+            updatedAt: createdAt,
           },
           ConditionExpression: "attribute_not_exists(userId)",
         })
@@ -317,10 +455,155 @@ export function createHandler(deps: AppDeps) {
         userId,
         name: body.name,
         email: body.email,
+        phone: body.phone,
+        mobile: body.phone,
         role: "PATIENT",
+        accountStatus: "ACTIVE",
         createdAt,
       },
       message: "Account created successfully. Please sign in.",
+    });
+  }
+
+  async function registerDoctor(event: APIGatewayProxyEventV2) {
+    rejectClientSuppliedRole(event);
+    const body = parse(registerDoctorSchema, event);
+    const normalizedMrn = body.medicalRegistrationNumber.trim().toUpperCase();
+
+    const existingEmail = await deps.ddb.send(
+      new QueryCommand({
+        TableName: deps.usersTable,
+        IndexName: "email-index",
+        KeyConditionExpression: "email = :e",
+        ExpressionAttributeValues: { ":e": body.email },
+        Limit: 1,
+      })
+    );
+    if ((existingEmail.Items?.length ?? 0) > 0) {
+      throw new HttpError(
+        409,
+        "EMAIL_ALREADY_EXISTS",
+        undefined,
+        "An account with this email already exists."
+      );
+    }
+
+    const existingDoctors = await queryAll({
+      TableName: deps.usersTable,
+      IndexName: "role-index",
+      KeyConditionExpression: "#role = :role",
+      ExpressionAttributeNames: { "#role": "role" },
+      ExpressionAttributeValues: { ":role": "DOCTOR" },
+    });
+    if (
+      existingDoctors.some(
+        (d) =>
+          String(d.medicalRegistrationNumber ?? "").trim().toUpperCase() ===
+          normalizedMrn
+      )
+    ) {
+      throw new HttpError(
+        409,
+        "MEDICAL_REGISTRATION_EXISTS",
+        undefined,
+        "A doctor with this medical registration number is already registered."
+      );
+    }
+
+    const userId = userIdFromEmail(body.email);
+    const mrnLockKey = `MRN#${normalizedMrn}`;
+    const passwordHash = await bcrypt.hash(body.password, 12);
+    const createdAt = getNow().toISOString();
+
+    try {
+      await deps.ddb.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Put: {
+                TableName: deps.usersTable,
+                Item: {
+                  userId,
+                  name: body.name,
+                  email: body.email,
+                  phone: body.phone,
+                  mobile: body.phone,
+                  passwordHash,
+                  role: "DOCTOR",
+                  accountStatus: "PENDING_APPROVAL",
+                  medicalRegistrationNumber: body.medicalRegistrationNumber,
+                  normalizedMedicalRegNumber: normalizedMrn,
+                  qualification: body.qualification,
+                  specialization: body.specialization,
+                  yearsOfExperience: body.yearsOfExperience,
+                  createdAt,
+                  updatedAt: createdAt,
+                },
+                ConditionExpression: "attribute_not_exists(userId)",
+              },
+            },
+            {
+              Put: {
+                TableName: deps.locksTable,
+                Item: {
+                  slotKey: mrnLockKey,
+                  userId,
+                  medicalRegistrationNumber: normalizedMrn,
+                  createdAt,
+                },
+                ConditionExpression: "attribute_not_exists(slotKey)",
+              },
+            },
+          ],
+        })
+      );
+    } catch (e: unknown) {
+      const errName = (e as { name?: string })?.name;
+      if (
+        errName === "TransactionCanceledException" ||
+        errName === "ConditionalCheckFailedException"
+      ) {
+        const mrnCheck = await deps.ddb.send(
+          new GetCommand({
+            TableName: deps.locksTable,
+            Key: { slotKey: mrnLockKey },
+          })
+        );
+        if (mrnCheck.Item) {
+          throw new HttpError(
+            409,
+            "MEDICAL_REGISTRATION_EXISTS",
+            undefined,
+            "A doctor with this medical registration number is already registered."
+          );
+        }
+        throw new HttpError(
+          409,
+          "EMAIL_ALREADY_EXISTS",
+          undefined,
+          "An account with this email already exists."
+        );
+      }
+      throw e;
+    }
+
+    return response(201, {
+      user: {
+        userId,
+        name: body.name,
+        email: body.email,
+        phone: body.phone,
+        mobile: body.phone,
+        role: "DOCTOR",
+        accountStatus: "PENDING_APPROVAL",
+        medicalRegistrationNumber: body.medicalRegistrationNumber,
+        qualification: body.qualification,
+        specialization: body.specialization,
+        yearsOfExperience: body.yearsOfExperience,
+        createdAt,
+      },
+      message:
+        "Doctor registration submitted. Your account is pending administrator approval.",
     });
   }
 
@@ -341,10 +624,61 @@ export function createHandler(deps: AppDeps) {
       typeof user.passwordHash !== "string" ||
       !(await bcrypt.compare(body.password, user.passwordHash))
     ) {
-      throw new HttpError(401, "INVALID_CREDENTIALS");
+      throw new HttpError(
+        401,
+        "INVALID_CREDENTIALS",
+        undefined,
+        "Invalid email or password."
+      );
     }
+
+    const userRole = String(user.role) as Role;
+    const status = String(
+      user.accountStatus ??
+        (userRole === "DOCTOR" ? "PENDING_APPROVAL" : "ACTIVE")
+    ) as AccountStatus;
+
+    if (userRole === "DOCTOR") {
+      if (status === "PENDING_APPROVAL") {
+        throw new HttpError(
+          403,
+          "DOCTOR_PENDING_APPROVAL",
+          undefined,
+          "Your doctor account is pending administrator approval."
+        );
+      }
+      if (status === "REJECTED") {
+        throw new HttpError(
+          403,
+          "DOCTOR_REJECTED",
+          undefined,
+          "Your doctor registration was rejected. Please contact the clinic administrator."
+        );
+      }
+      if (status !== "APPROVED") {
+        throw new HttpError(
+          403,
+          "DOCTOR_NOT_APPROVED",
+          undefined,
+          "Doctor account is not approved."
+        );
+      }
+    } else if (status === "REJECTED") {
+      throw new HttpError(
+        403,
+        "ACCOUNT_REJECTED",
+        undefined,
+        "This account has been deactivated."
+      );
+    }
+
     const token = jwt.sign(
-      { sub: user.userId, role: user.role, name: user.name },
+      {
+        sub: user.userId,
+        role: userRole,
+        name: user.name,
+        accountStatus: status,
+      },
       deps.jwtSecret,
       { algorithm: "HS256", expiresIn: 28_800 }
     );
@@ -354,13 +688,17 @@ export function createHandler(deps: AppDeps) {
         userId: user.userId,
         name: user.name,
         email: user.email,
-        role: user.role,
+        role: userRole,
+        accountStatus: status,
+        ...(user.phone ? { phone: user.phone } : {}),
+        ...(user.mobile ? { mobile: user.mobile } : {}),
+        ...(user.specialization ? { specialization: user.specialization } : {}),
       },
     });
   }
 
   async function doctors(event: APIGatewayProxyEventV2) {
-    actor(event);
+    await actor(event);
     const items = await queryAll({
       TableName: deps.usersTable,
       IndexName: "role-index",
@@ -368,13 +706,176 @@ export function createHandler(deps: AppDeps) {
       ExpressionAttributeNames: { "#role": "role" },
       ExpressionAttributeValues: { ":role": "DOCTOR" },
     });
+    const approved = items.filter((d) => d.accountStatus === "APPROVED");
     return response(200, {
-      items: items.map(({ passwordHash: _ph, ...doctor }) => doctor),
+      items: approved.map(sanitizeUser),
+    });
+  }
+
+  async function adminListDoctors(event: APIGatewayProxyEventV2) {
+    await actor(event, ["ADMIN"]);
+    const q = event.queryStringParameters ?? {};
+    if (
+      q.status &&
+      !["PENDING_APPROVAL", "APPROVED", "REJECTED"].includes(q.status)
+    ) {
+      throw new HttpError(400, "VALIDATION_ERROR", {
+        status: ["Invalid doctor status filter"],
+      });
+    }
+
+    const items = await queryAll({
+      TableName: deps.usersTable,
+      IndexName: "role-index",
+      KeyConditionExpression: "#role = :role",
+      ExpressionAttributeNames: { "#role": "role" },
+      ExpressionAttributeValues: { ":role": "DOCTOR" },
+    });
+
+    const filtered = q.status
+      ? items.filter((d) => d.accountStatus === q.status)
+      : items;
+
+    return response(200, {
+      items: filtered.map(sanitizeUser),
+    });
+  }
+
+  async function adminUpdateDoctorApproval(
+    event: APIGatewayProxyEventV2,
+    doctorId: string
+  ) {
+    const who = await actor(event, ["ADMIN"]);
+    const input = parse(doctorApprovalSchema, event);
+
+    const existing = await deps.ddb.send(
+      new GetCommand({
+        TableName: deps.usersTable,
+        Key: { userId: doctorId },
+      })
+    );
+    if (!existing.Item) {
+      throw new HttpError(404, "USER_NOT_FOUND", undefined, "Doctor not found.");
+    }
+    if (existing.Item.role !== "DOCTOR") {
+      throw new HttpError(
+        400,
+        "INVALID_DOCTOR",
+        undefined,
+        "Target user is not a doctor."
+      );
+    }
+
+    const now = getNow().toISOString();
+    await deps.ddb.send(
+      new UpdateCommand({
+        TableName: deps.usersTable,
+        Key: { userId: doctorId },
+        UpdateExpression:
+          "SET accountStatus=:s, approvalNotes=:n, reviewedBy=:r, reviewedAt=:t, updatedAt=:t",
+        ConditionExpression: "attribute_exists(userId)",
+        ExpressionAttributeValues: {
+          ":s": input.decision,
+          ":n": input.notes ?? null,
+          ":r": who.sub,
+          ":t": now,
+        },
+      })
+    );
+
+    const updated = {
+      ...existing.Item,
+      accountStatus: input.decision,
+      approvalNotes: input.notes ?? null,
+      reviewedBy: who.sub,
+      reviewedAt: now,
+      updatedAt: now,
+    };
+
+    return response(200, {
+      user: sanitizeUser(updated),
+      message:
+        input.decision === "APPROVED"
+          ? "Doctor approved."
+          : "Doctor application rejected.",
+    });
+  }
+
+  async function adminCreateUser(event: APIGatewayProxyEventV2) {
+    await actor(event, ["ADMIN"]);
+    rejectClientSuppliedRole(event);
+    const body = parse(createAdminSchema, event);
+
+    const existing = await deps.ddb.send(
+      new QueryCommand({
+        TableName: deps.usersTable,
+        IndexName: "email-index",
+        KeyConditionExpression: "email = :e",
+        ExpressionAttributeValues: { ":e": body.email },
+        Limit: 1,
+      })
+    );
+    if ((existing.Items?.length ?? 0) > 0) {
+      throw new HttpError(
+        409,
+        "EMAIL_ALREADY_EXISTS",
+        undefined,
+        "An account with this email already exists."
+      );
+    }
+
+    const userId = userIdFromEmail(body.email);
+    const passwordHash = await bcrypt.hash(body.password, 12);
+    const createdAt = getNow().toISOString();
+
+    try {
+      await deps.ddb.send(
+        new PutCommand({
+          TableName: deps.usersTable,
+          Item: {
+            userId,
+            name: body.name,
+            email: body.email,
+            phone: body.phone,
+            mobile: body.phone,
+            passwordHash,
+            role: "ADMIN",
+            accountStatus: "ACTIVE",
+            createdAt,
+            updatedAt: createdAt,
+          },
+          ConditionExpression: "attribute_not_exists(userId)",
+        })
+      );
+    } catch (e: unknown) {
+      if ((e as { name?: string })?.name === "ConditionalCheckFailedException") {
+        throw new HttpError(
+          409,
+          "EMAIL_ALREADY_EXISTS",
+          undefined,
+          "An account with this email already exists."
+        );
+      }
+      throw e;
+    }
+
+    return response(201, {
+      user: {
+        userId,
+        name: body.name,
+        email: body.email,
+        phone: body.phone,
+        mobile: body.phone,
+        role: "ADMIN",
+        accountStatus: "ACTIVE",
+        createdAt,
+      },
+      message: "Administrator account created successfully.",
     });
   }
 
   async function create(event: APIGatewayProxyEventV2) {
-    const who = actor(event, ["PATIENT"]);
+    const who = await actor(event, ["PATIENT"]);
     const input = parse(createSchema, event);
     const nowDate = getNow();
     if (!isNotPastDate(input.appointmentDate, nowDate)) {
@@ -389,7 +890,10 @@ export function createHandler(deps: AppDeps) {
         Key: { userId: input.doctorId },
       })
     );
-    if (doctor.Item?.role !== "DOCTOR") {
+    if (
+      doctor.Item?.role !== "DOCTOR" ||
+      doctor.Item?.accountStatus !== "APPROVED"
+    ) {
       throw new HttpError(400, "INVALID_DOCTOR");
     }
 
@@ -448,14 +952,14 @@ export function createHandler(deps: AppDeps) {
   }
 
   async function detail(event: APIGatewayProxyEventV2, id: string) {
-    const who = actor(event);
+    const who = await actor(event);
     const a = await getAppointment(id);
     if (!canAccess(a, who)) throw new HttpError(403, "FORBIDDEN");
     return response(200, a);
   }
 
   async function search(event: APIGatewayProxyEventV2) {
-    const who = actor(event);
+    const who = await actor(event);
     const q = event.queryStringParameters ?? {};
 
     if (q.date && !appointmentDateSchema.safeParse(q.date).success) {
@@ -573,7 +1077,7 @@ export function createHandler(deps: AppDeps) {
   }
 
   async function cancel(event: APIGatewayProxyEventV2, id: string) {
-    const who = actor(event);
+    const who = await actor(event);
     const a = await getAppointment(id);
     if (!canAccess(a, who)) throw new HttpError(403, "FORBIDDEN");
 
@@ -616,7 +1120,7 @@ export function createHandler(deps: AppDeps) {
   }
 
   async function update(event: APIGatewayProxyEventV2, id: string) {
-    const who = actor(event);
+    const who = await actor(event);
     const current = await getAppointment(id);
     if (!canAccess(current, who)) throw new HttpError(403, "FORBIDDEN");
 
@@ -784,7 +1288,7 @@ export function createHandler(deps: AppDeps) {
   }
 
   async function idProofUpload(event: APIGatewayProxyEventV2, id: string) {
-    const who = actor(event, ["PATIENT"]);
+    const who = await actor(event, ["PATIENT"]);
     const a = await getAppointment(id);
     if (a.patientId !== who.sub) throw new HttpError(403, "FORBIDDEN");
     if (a.status === "COMPLETED" || a.status === "CANCELLED") {
@@ -818,7 +1322,7 @@ export function createHandler(deps: AppDeps) {
   }
 
   async function prescriptionUpload(event: APIGatewayProxyEventV2, id: string) {
-    const who = actor(event, ["DOCTOR", "ADMIN"]);
+    const who = await actor(event, ["DOCTOR", "ADMIN"]);
     const a = await getAppointment(id);
     if (who.role === "DOCTOR" && a.doctorId !== who.sub) {
       throw new HttpError(403, "FORBIDDEN");
@@ -858,7 +1362,7 @@ export function createHandler(deps: AppDeps) {
     id: string,
     kind: "id-proof" | "prescription"
   ) {
-    const who = actor(event);
+    const who = await actor(event);
     const a = await getAppointment(id);
     if (!canAccess(a, who)) throw new HttpError(403, "FORBIDDEN");
 
@@ -900,8 +1404,22 @@ export function createHandler(deps: AppDeps) {
       const path = normalizePath(event.rawPath);
 
       if (method === "POST" && path === "/auth/register") return withOrigin(await register(event));
+      if (method === "POST" && path === "/auth/register/doctor") return withOrigin(await registerDoctor(event));
       if (method === "POST" && path === "/auth/login") return withOrigin(await login(event));
       if (method === "GET" && path === "/doctors") return withOrigin(await doctors(event));
+      if (method === "GET" && path === "/admin/doctors") return withOrigin(await adminListDoctors(event));
+      if (method === "POST" && path === "/admin/users") return withOrigin(await adminCreateUser(event));
+      const doctorApprovalMatch = path.match(
+        /^\/admin\/doctors\/([^/]+)\/approval$/
+      );
+      if (doctorApprovalMatch && method === "PATCH") {
+        return withOrigin(
+          await adminUpdateDoctorApproval(
+            event,
+            decodeURIComponent(doctorApprovalMatch[1])
+          )
+        );
+      }
       if (method === "POST" && path === "/appointments") {
         return withOrigin(await create(event));
       }

@@ -78,10 +78,63 @@ export const api = {
   register: (body: {
     name: string;
     email: string;
+    phone: string;
     password: string;
     confirmPassword: string;
   }) =>
     request<{ user: User; message: string }>("/auth/register", undefined, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  registerDoctor: (body: {
+    name: string;
+    email: string;
+    phone: string;
+    medicalRegistrationNumber: string;
+    qualification: string;
+    specialization: string;
+    yearsOfExperience: number;
+    password: string;
+    confirmPassword: string;
+  }) =>
+    request<{ user: User; message: string }>(
+      "/auth/register/doctor",
+      undefined,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      }
+    ),
+  adminDoctors: (token: string, status?: string) =>
+    request<{ items: User[] }>(
+      `/admin/doctors${status ? `?status=${encodeURIComponent(status)}` : ""}`,
+      token
+    ),
+  adminApproveDoctor: (
+    token: string,
+    id: string,
+    decision: "APPROVED" | "REJECTED",
+    notes?: string
+  ) =>
+    request<{ user: User; message: string }>(
+      `/admin/doctors/${encodeURIComponent(id)}/approval`,
+      token,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ decision, ...(notes ? { notes } : {}) }),
+      }
+    ),
+  adminCreateUser: (
+    token: string,
+    body: {
+      name: string;
+      email: string;
+      phone: string;
+      password: string;
+      confirmPassword: string;
+    }
+  ) =>
+    request<{ user: User; message: string }>("/admin/users", token, {
       method: "POST",
       body: JSON.stringify(body),
     }),

@@ -1,5 +1,11 @@
 export type UserRole = "PATIENT" | "DOCTOR" | "ADMIN";
 
+export type AccountStatus =
+  | "ACTIVE"
+  | "PENDING_APPROVAL"
+  | "APPROVED"
+  | "REJECTED";
+
 export type AppointmentStatus =
   | "BOOKED"
   | "CONFIRMED"
@@ -11,8 +17,16 @@ export interface User {
   name: string;
   email: string;
   role: UserRole;
+  accountStatus?: AccountStatus;
+  phone?: string;
   mobile: string;
   specialty?: string;
+  specialization?: string;
+  qualification?: string;
+  medicalRegistrationNumber?: string;
+  yearsOfExperience?: number;
+  approvalNotes?: string | null;
+  reviewedAt?: string;
   createdAt: string;
 }
 
