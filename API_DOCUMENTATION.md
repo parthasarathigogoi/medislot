@@ -12,6 +12,10 @@ Returns an eight-hour signed JWT and safe user profile. Password hashes are BCry
 
 ## Appointments
 
+### `GET /doctors` (Authenticated)
+
+Returns the directory of doctor profiles used by the appointment form. Password hashes are excluded.
+
 ### `POST /appointments` (Patient)
 
 Creates a `BOOKED` appointment. Body: `doctorId`, `appointmentDate` (`YYYY-MM-DD`), `appointmentTime` (`HH:MM`), and optional `reason` and `idProofKey`. A conflicting slot returns `409 SLOT_NOT_AVAILABLE` and `Slot Not Available`.
@@ -35,6 +39,10 @@ Patient owner, assigned doctor, or admin can cancel a BOOKED/CONFIRMED appointme
 ### `POST /appointments/{id}/prescription/upload-url` (assigned Doctor / Admin)
 
 Body: `{ "filename": "prescription.pdf", "contentType": "application/pdf" }`. This is available only for a `CONFIRMED` appointment and returns a five-minute private S3 presigned PUT URL plus object key. The bucket and objects remain private.
+
+### `POST /appointments/{id}/id-proof/upload-url` (Patient owner)
+
+Body: `{ "filename": "id-proof.pdf", "contentType": "application/pdf" }` or JPEG. Returns a five-minute private presigned PUT URL and stores the private object key. Files must be PDF or JPEG and are validated again by the frontend before upload.
 
 ## Operational setup
 

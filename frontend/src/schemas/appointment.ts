@@ -9,7 +9,6 @@ export const loginSchema = z.object({
   password: z
     .string()
     .min(6, "Password must be at least 6 characters"),
-  role: z.enum(["PATIENT", "DOCTOR", "ADMIN"]),
 });
 
 export type LoginFormValues = z.infer<typeof loginSchema>;
@@ -27,7 +26,7 @@ export const appointmentFormSchema = z.object({
   appointmentTime: z
     .string()
     .regex(/^\d{2}:\d{2}$/, "Select a valid time slot (HH:MM)"),
-  status: z.enum(["PENDING", "CONFIRMED", "COMPLETED", "CANCELLED"]),
+  status: z.enum(["BOOKED", "CONFIRMED", "COMPLETED", "CANCELLED"]),
   idProofKey: z.string().trim().max(200).optional(),
   prescriptionKey: z.string().trim().max(200).optional(),
 });

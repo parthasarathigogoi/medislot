@@ -1,7 +1,7 @@
 export type UserRole = "PATIENT" | "DOCTOR" | "ADMIN";
 
 export type AppointmentStatus =
-  | "PENDING"
+  | "BOOKED"
   | "CONFIRMED"
   | "COMPLETED"
   | "CANCELLED";

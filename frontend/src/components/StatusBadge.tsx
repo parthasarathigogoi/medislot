@@ -13,8 +13,8 @@ const STATUS_STYLES: Record<
     Icon: typeof Clock;
   }
 > = {
-  PENDING: {
-    label: "Pending",
+  BOOKED: {
+    label: "Booked",
     classes: "bg-amber-50 text-amber-700 ring-amber-600/20",
     Icon: Clock,
   },
