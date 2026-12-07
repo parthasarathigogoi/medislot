@@ -1,147 +1,456 @@
-# MediSlot — Mini Doctor Appointment System
+# MediSlot – Mini Doctor Appointment System
 
-MediSlot is a serverless appointment-management application with separate Patient, Doctor, and Admin experiences. It uses Next.js for the static frontend and AWS Lambda, API Gateway HTTP API, DynamoDB, and private S3 for the backend.
+A serverless, full-stack web application designed to simplify doctor appointment booking and management. MediSlot provides separate portals for patients, doctors, and administrators, with secure authentication, doctor approval, appointment management, and document storage.
 
-## Features
+<p align="center">
+  <strong>Live Demo:</strong>
+  <a href="https://deuzpl988potr.cloudfront.net">MediSlot Web Application</a>
+</p>
 
-- **Patient portal** — public registration, secure sign-in, approved-doctor directory, slot booking, ID-proof upload, appointment search, filtering, pagination, and cancellation.
-- **Doctor portal** — access for approved doctors only; assigned appointment search/filtering, status changes, and confirmed-appointment prescription uploads.
-- **Admin portal** — doctor application review, approve/reject workflow, and creation of additional administrator accounts.
-- **Booking safety** — DynamoDB transactional slot locks prevent a doctor/date/time double booking.
-- **Security** — BCrypt password hashing, short-lived JWTs, Lambda-enforced RBAC, private S3 objects, presigned upload/download URLs, Zod validation, and DynamoDB conditional writes.
+---
 
-## Architecture
+## About the Project
 
-```text
-Next.js static frontend
-        │ HTTPS + Bearer JWT
-        ▼
-API Gateway HTTP API + Lambda request authorizer
-        │
-        ▼
-Lambda (Node.js 22) ─── DynamoDB
-        │                 ├── UsersTable
-        │                 ├── AppointmentsTable
-        │                 └── SlotLocksTable
-        └── private S3 documents (presigned URLs)
+MediSlot is a web-based doctor appointment management system developed to make the appointment process easier and more efficient.
+
+Patients can register, browse doctors, and book appointments. Doctors can register with their professional details and access their dashboard after administrator approval. Administrators can manage users and approve or reject doctor registrations.
+
+The project uses AWS serverless services for backend processing, database management, document storage, and application hosting.
+
+## Key Features
+
+### Patient Portal
+- Patient registration and secure login.
+- View available doctors.
+- Book doctor appointments.
+- View and manage appointments.
+- Cancel eligible appointments.
+- Upload identity proof.
+- Download available prescriptions.
+- Search, filter, and paginate records.
+
+### Doctor Portal
+- Doctor self-registration.
+- Medical registration number and qualification details.
+- Specialization and experience information.
+- Account approval before dashboard access.
+- View and manage appointments.
+- Confirm or complete appointments.
+- Upload prescriptions for confirmed appointments.
+
+### Admin Portal
+- Secure administrator access.
+- View registered doctors.
+- Review pending doctor applications.
+- Approve or reject doctor registrations.
+- Manage user accounts.
+
+### Appointment Management
+- Appointment status tracking.
+- Booking and cancellation.
+- Conditional slot locking.
+- Protection against duplicate bookings.
+- Backend validation of appointment status transitions.
+
+### Document Management
+- Patient ID proof upload.
+- Doctor prescription upload.
+- Private Amazon S3 storage.
+- Temporary presigned upload and download URLs.
+- ID proof restriction: PDF/JPG, maximum 2 MB.
+
+---
+
+## Technology Stack
+
+| Category | Technology |
+|---|---|
+| Frontend | Next.js, React |
+| Programming Language | TypeScript, JavaScript |
+| Backend | Node.js |
+| Serverless Compute | AWS Lambda |
+| API Management | Amazon API Gateway |
+| Database | Amazon DynamoDB |
+| File Storage | Amazon S3 |
+| Frontend Delivery | Amazon CloudFront |
+| Authentication | JWT |
+| Secret Management | AWS SSM Parameter Store |
+| Access Management | AWS IAM |
+| Monitoring | Amazon CloudWatch |
+| Infrastructure | AWS SAM |
+
+## System Architecture
+
+```mermaid
+flowchart TD
+    A[Patient / Doctor / Admin] --> B[Next.js + React Frontend]
+    B --> C[Amazon API Gateway]
+    C --> D[AWS Lambda Backend]
+    D --> E[Amazon DynamoDB]
+    D --> F[Amazon S3]
+    G[Amazon CloudFront] --> B
+    H[AWS SSM Parameter Store] --> D
 ```
 
-The backend runs in `ap-south-1`. Infrastructure is defined with AWS SAM and uses ZIP/esbuild Lambda builds—no Docker, EC2, Firebase, MongoDB, or Vercel.
+### How It Works
 
-## Routes
+1. Users access the application through the browser.
+2. CloudFront delivers the static frontend hosted on Amazon S3.
+3. The frontend sends HTTP requests to API Gateway.
+4. API Gateway routes requests to the configured Lambda integrations.
+5. Lambda validates requests and executes application logic.
+6. DynamoDB stores application records.
+7. S3 stores uploaded documents.
+8. The backend returns JSON responses to the frontend.
 
-| Route | Audience | Purpose |
+---
+
+## Application Workflow
+
+### 1. Patient Registration and Login
+
+```mermaid
+flowchart TD
+    A[Patient Registration] --> B[Validate User Details]
+    B --> C{Valid Information?}
+    C -->|No| D[Return Validation Error]
+    C -->|Yes| E[Hash Password]
+    E --> F[Save User in DynamoDB]
+    F --> G[Patient Login]
+    G --> H[Verify Credentials]
+    H --> I[Generate JWT]
+    I --> J[Patient Dashboard]
+```
+
+### 2. Doctor Approval
+
+```mermaid
+flowchart TD
+    A[Doctor Registers] --> B[Submit Medical Details]
+    B --> C[Create Pending Account]
+    C --> D[Admin Reviews Application]
+    D --> E{Admin Decision}
+    E -->|Approve| F[APPROVED]
+    E -->|Reject| G[REJECTED]
+    F --> H[Doctor Dashboard Access]
+    G --> I[Access Restricted]
+```
+
+### 3. Appointment Booking
+
+```mermaid
+flowchart TD
+    A[Patient Selects Doctor and Slot] --> B[Send Booking Request]
+    B --> C[Validate Request]
+    C --> D[Acquire Slot Lock]
+    D --> E{Lock Acquired?}
+    E -->|No| F[Slot Not Available]
+    E -->|Yes| G[Create Appointment]
+    G --> H[Booking Confirmation]
+```
+
+---
+
+## Appointment Status Lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> BOOKED
+    BOOKED --> CONFIRMED
+    BOOKED --> CANCELLED
+    CONFIRMED --> COMPLETED
+    CONFIRMED --> CANCELLED
+    COMPLETED --> [*]
+    CANCELLED --> [*]
+```
+
+The backend validates status transitions to prevent invalid appointment updates.
+
+---
+
+## Database Structure
+
+MediSlot uses Amazon DynamoDB.
+
+### Users Table
+
+Stores:
+- User ID
+- Name
+- Email
+- Phone number
+- Password hash
+- Role
+- Account status
+- Doctor professional details, where applicable
+
+### Appointments Table
+
+Stores:
+- Appointment ID
+- Patient ID
+- Doctor ID
+- Appointment date
+- Appointment time
+- Appointment status
+- Associated document information, where applicable
+
+### Slot Locks Table
+
+Stores slot-lock information used to prevent duplicate appointment bookings.
+
+---
+
+## API Endpoints
+
+| Method | Endpoint | Description |
 |---|---|---|
-| `/register` | Public | Patient registration and doctor application |
-| `/login` | Public | Role-aware sign-in |
-| `/dashboard` | Patient/Admin | Appointment overview, search, filters, and pagination |
-| `/appointments` | Authenticated | Patient booking and permitted appointment actions |
-| `/doctor` | Approved Doctor | Doctor appointment queue and prescription workflow |
-| `/admin` | Admin | Doctor approval/rejection and admin management |
+| POST | `/auth/register` | Patient registration |
+| POST | `/auth/register/doctor` | Doctor registration |
+| POST | `/auth/login` | User login |
+| POST | `/admin/users` | Administrative user creation |
+| GET | `/admin/doctors` | View doctor applications |
+| PATCH | `/admin/doctors/{id}/approval` | Approve or reject doctor |
+| GET | `/doctors` | Get doctors |
+| POST | `/appointments` | Create appointment |
+| GET | `/appointments` | Get appointments |
+| GET | `/appointments/{id}` | Get appointment details |
+| PATCH | `/appointments/{id}` | Update appointment |
+| DELETE | `/appointments/{id}` | Cancel or delete eligible appointment |
+| POST | `/appointments/{id}/id-proof/upload-url` | Generate ID proof upload URL |
+| GET | `/appointments/{id}/id-proof/download-url` | Generate ID proof download URL |
+| POST | `/appointments/{id}/prescription/upload-url` | Generate prescription upload URL |
+| GET | `/appointments/{id}/prescription/download-url` | Generate prescription download URL |
 
-Frontend guards provide an Access Denied screen for inappropriate routes. API Gateway and Lambda authorization remain authoritative: patients cannot call doctor/admin endpoints, and non-admins cannot call approval endpoints directly.
+Protected endpoints require the appropriate authentication and authorization.
 
-## Local setup
+---
+
+## Security Features
+
+- Password hashing.
+- JWT-based authentication.
+- Role-based access control.
+- Separate permissions for patients, doctors, and administrators.
+- Doctor approval before protected doctor access.
+- Backend request validation.
+- DynamoDB conditional operations for slot locking.
+- Private S3 document storage.
+- Temporary presigned URLs.
+- JWT secret stored using AWS SSM Parameter Store.
+- IAM permissions for AWS resource access.
+- CORS configuration for authorized frontend origins.
+
+---
+
+## Project Structure
+
+The project is organized into frontend and backend sections.
+
+```text
+MediSlot/
+│
+├── frontend/
+│   ├── app/
+│   ├── components/
+│   ├── public/
+│   ├── tests/
+│   ├── package.json
+│   └── ...
+│
+├── backend/
+│   ├── src/
+│   ├── tests/
+│   ├── template.yaml
+│   ├── package.json
+│   └── ...
+│
+├── README.md
+├── MISTAKES.md
+└── ...
+```
+
+*Note: The structure above is a general overview. Adjust it to match the actual folders and files in your repository.*
+
+---
+
+## Local Development Setup
 
 ### Prerequisites
 
-- Node.js 22+
+Install the following tools:
+
+- Node.js
 - npm
-- AWS SAM CLI only for backend packaging/validation
-- An API Gateway URL configured locally; never put AWS credentials or JWT secrets in frontend variables.
+- AWS CLI
+- AWS SAM CLI
+- An AWS account with the required permissions
 
-### Configure the frontend
-
-Create `frontend/.env.local` locally (it is ignored by Git):
-
-```env
-NEXT_PUBLIC_API_BASE_URL=https://your-api-id.execute-api.ap-south-1.amazonaws.com
-```
-
-### Install and run
+### 1. Clone the Repository
 
 ```bash
-cd backend
-npm install
-npm run typecheck
-npm test
-npm run build
+git clone https://github.com/parthasarathigogoi/MediSlot.git
+cd MediSlot
+```
 
-cd ../frontend
+Replace the repository URL if your actual repository has a different name or URL.
+
+### 2. Install Frontend Dependencies
+
+```bash
+cd frontend
 npm install
-npm run typecheck
-npm test
-npm run lint
-npm run build
+```
+
+### 3. Configure Environment Variables
+
+Create a local environment file using the variable names expected by your frontend code.
+
+Example:
+
+```env
+NEXT_PUBLIC_API_URL=YOUR_API_GATEWAY_URL
+```
+
+Do not commit real secrets, passwords, JWT signing keys, or AWS credentials.
+
+### 4. Start the Frontend
+
+```bash
 npm run dev
 ```
 
-The static export is written to `frontend/out/`.
+Open:
 
-## Creating the first administrator securely
+```text
+http://localhost:3000
+```
 
-Administrator accounts are not publicly self-registered. Use the local interactive seeder only once an AWS operator has approved the account creation.
+### 5. Install Backend Dependencies
+
+Open another terminal:
 
 ```bash
 cd backend
-node scripts/seed-admin.mjs
+npm install
 ```
 
-The script asks for name, email, phone, and password. Password entry is hidden, validated locally, BCrypt-hashed with 12 rounds, and never printed. It checks for an existing email and uses a deterministic admin ID with a DynamoDB conditional write to prevent duplicate same-email accounts. Do not pass a password as a command-line argument or put it in a file.
+Configure the AWS profile and environment variables required by the backend.
 
-After the script completes, sign in at `/login`; an `ADMIN` role is redirected to `/admin`.
-
-## Demo workflow
-
-### Patient
-
-1. Open `/register`, choose **Patient**, and create an account.
-2. Sign in at `/login`; successful login redirects to `/dashboard`.
-3. Open `/appointments`, select an approved doctor, date, and available time.
-4. Optionally attach a PDF/JPEG ID proof up to 2 MB.
-5. Verify that a taken slot displays **Slot Not Available** and that the appointment appears in the dashboard.
-
-### Doctor
-
-1. Open `/register`, choose **Doctor**, and submit clinical details.
-2. The account remains `PENDING_APPROVAL`; login is intentionally blocked.
-3. An admin approves the application in `/admin`.
-4. The doctor signs in and is redirected to `/doctor`.
-5. Confirm or complete assigned appointments. Upload a PDF prescription only after an appointment is confirmed.
-
-### Admin
-
-1. Create the first admin with `backend/scripts/seed-admin.mjs`.
-2. Sign in at `/login`; the role redirects to `/admin`.
-3. Review pending doctor applications and approve or reject each one.
-4. Use the admin console to create further admin accounts if required.
-
-## Verification
-
-The test suites cover authentication, JWT expiry/rejection, registration, RBAC, appointment ownership, double-booking, status transitions, uploads, filtering, API client behavior, and 200-record pagination fixtures.
+### 6. Backend Validation and Build
 
 ```bash
-cd backend
-npm test
 npm run typecheck
-sam validate --config-file samconfig.toml --template-file template.yaml
-npm run build
-
-cd ../frontend
 npm test
-npm run typecheck
-npm run lint
-npm run build
+sam validate
+sam build
 ```
 
-## Deployment notes
+The exact commands depend on the available scripts in the project's package files.
 
-Do not deploy from this submission checklist. Before an AWS deployment, review the SAM change set and ensure:
+---
 
-- The production CloudFront URL is included in API Gateway CORS.
-- Existing doctor accounts are backfilled to `accountStatus: APPROVED` where appropriate, so they are not blocked by the approval policy.
-- `NEXT_PUBLIC_API_BASE_URL` is set only at build time for the frontend.
-- The JWT secret remains a SecureString in SSM Parameter Store and is never exposed to the frontend.
-- The private documents bucket remains blocked from public access.
+## Deployment
 
-For the API contract, see [API_DOCUMENTATION.md](API_DOCUMENTATION.md). The DynamoDB design is in [DATABASE_DESIGN.md](DATABASE_DESIGN.md).
+MediSlot uses AWS serverless infrastructure.
+
+The deployment components include:
+
+- Amazon S3 for static frontend hosting.
+- Amazon CloudFront for frontend delivery.
+- Amazon API Gateway for HTTP API access.
+- AWS Lambda for backend execution.
+- Amazon DynamoDB for application data.
+- Amazon S3 for document storage.
+
+The frontend is built as a static export and uploaded to the configured frontend S3 bucket. CloudFront distributes the updated frontend content.
+
+The backend is deployed using AWS SAM and CloudFormation.
+
+Deployment requires appropriate AWS permissions and correctly configured environment parameters.
+
+---
+
+## Testing
+
+The project includes automated tests and development validation.
+
+The recorded development verification included:
+
+| Test Area | Result |
+|---|---|
+| Backend automated tests | 26/26 passed |
+| Frontend automated tests | 8/8 passed |
+| Backend type checking | Passed |
+| Frontend type checking | Passed |
+| Frontend linting | Passed |
+| Frontend production build | Passed |
+| AWS SAM validation | Passed |
+| AWS SAM build | Passed |
+
+These are development test results. Live production workflows should be tested separately after deployment.
+
+---
+
+## Future Enhancements
+
+- Online payment integration.
+- Email and SMS notifications.
+- Doctor availability calendar.
+- Patient feedback and rating system.
+- Video consultation.
+- Medical history management.
+- AI-based doctor recommendations.
+- Advanced analytics dashboard.
+- Mobile application.
+
+---
+
+## Challenges and Solutions
+
+| Challenge | Solution |
+|---|---|
+| Preventing duplicate bookings | DynamoDB conditional operations and slot locking |
+| Protecting doctor access | Admin approval workflow |
+| Securing user accounts | Password hashing and JWT authentication |
+| Restricting user permissions | Backend role-based authorization |
+| Secure document access | Private S3 storage and presigned URLs |
+| Managing cloud infrastructure | AWS serverless services and AWS SAM |
+
+---
+
+## Learning Outcomes
+
+While developing MediSlot, I gained practical experience in:
+
+- Full-stack web application development.
+- React and Next.js.
+- Backend API development.
+- AWS Lambda and API Gateway.
+- DynamoDB database management.
+- Amazon S3 document storage.
+- JWT authentication.
+- Role-based authorization.
+- Serverless architecture.
+- Cloud deployment and debugging.
+- Automated testing.
+
+---
+
+## Developer
+
+**Partha Sarathi Gogoi**  
+B.Tech Computer Science and Engineering  
+Assam Down Town University
+
+GitHub: [parthasarathigogoi](https://github.com/parthasarathigogoi)
+
+---
+
+## License
+
+This project is developed for educational and demonstration purposes.
+
+---
+
+**MediSlot – Making Doctor Appointment Management Simpler.**
