@@ -1,16 +1,16 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { CalendarPlus, Search, X } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { StatusBadge } from "@/components/StatusBadge";
-import { api, ApiError } from "@/lib/api";
 import {
-  filterAppointments,
-  getTotalPages,
-  paginate,
-} from "@/lib/appointmentFilters";
+  api,
+  ApiError,
+  type AppointmentStatusCounts,
+} from "@/lib/api";
+import { getTotalPages } from "@/lib/appointmentFilters";
 import { useMediSlot } from "@/lib/session";
 import type { Appointment, AppointmentStatus } from "@/types/medislot";
 
@@ -19,6 +19,9 @@ const PAGE_SIZE = 10;
 export default function DashboardPage() {
   const { user, token, loading, signOut } = useMediSlot();
   const [items, setItems] = useState<Appointment[]>([]);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const [counts, setCounts] = useState<AppointmentStatusCounts | null>(null);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
@@ -26,12 +29,18 @@ export default function DashboardPage() {
   const [dateFilter, setDateFilter] = useState("");
   const [page, setPage] = useState(1);
 
-  const queryStr =
-    user?.role === "ADMIN"
-      ? `?date=${encodeURIComponent(
-          dateFilter || new Date().toISOString().slice(0, 10)
-        )}`
-      : "";
+  const params = new URLSearchParams();
+  params.set("page", String(page));
+  params.set("limit", String(PAGE_SIZE));
+  if (query.trim()) params.set("search", query.trim());
+  if (status !== "ALL") params.set("status", status);
+  if (user?.role === "ADMIN") {
+    params.set("date", dateFilter || new Date().toISOString().slice(0, 10));
+  } else if (dateFilter) {
+    params.set("date", dateFilter);
+  }
+
+  const queryStr = `?${params.toString()}`;
   const requestKey = token ? `${token}:${queryStr}` : null;
   const fetching = Boolean(requestKey && loadedKey !== requestKey);
 
@@ -46,10 +55,13 @@ export default function DashboardPage() {
     api
       .appointments(token, queryStr)
       .then((res) => {
-        if (!cancelled) {
-          setError("");
-          setItems(res.items);
-        }
+        if (cancelled) return;
+        setError("");
+        setItems(res.items);
+        const resolvedTotal = res.total ?? res.items.length;
+        setTotal(resolvedTotal);
+        setTotalPages(res.totalPages || getTotalPages(resolvedTotal, PAGE_SIZE));
+        setCounts(res.counts ?? null);
       })
       .catch((e: unknown) => {
         if (cancelled) return;
@@ -73,20 +85,10 @@ export default function DashboardPage() {
     };
   }, [token, loading, queryStr, requestKey, signOut]);
 
-  const filtered = useMemo(
-    () => filterAppointments(items, query, status, dateFilter),
-    [items, query, status, dateFilter]
-  );
-
-  const totalPages = getTotalPages(filtered.length, PAGE_SIZE);
-  const safePage = Math.min(page, totalPages);
-  const visible = useMemo(
-    () => paginate(filtered, safePage, PAGE_SIZE),
-    [filtered, safePage]
-  );
-
-  const count = (s?: AppointmentStatus) =>
-    s ? items.filter((a) => a.status === s).length : items.length;
+  const count = (s?: AppointmentStatus) => {
+    if (counts) return s ? counts[s] : counts.total;
+    return s ? items.filter((a) => a.status === s).length : total;
+  };
 
   if (loading || !user) {
     return (
@@ -96,8 +98,10 @@ export default function DashboardPage() {
     );
   }
 
-  const startIndex = filtered.length === 0 ? 0 : (safePage - 1) * PAGE_SIZE + 1;
-  const endIndex = Math.min(safePage * PAGE_SIZE, filtered.length);
+  const safeTotalPages = Math.max(1, totalPages);
+  const safePage = Math.min(page, safeTotalPages);
+  const startIndex = total === 0 ? 0 : (safePage - 1) * PAGE_SIZE + 1;
+  const endIndex = Math.min(safePage * PAGE_SIZE, total);
 
   return (
     <AppShell>
@@ -227,7 +231,7 @@ export default function DashboardPage() {
                   </td>
                 </tr>
               ) : (
-                visible.map((a) => (
+                items.map((a) => (
                   <tr
                     key={a.appointmentId}
                     className="border-t border-slate-100"
@@ -249,7 +253,7 @@ export default function DashboardPage() {
               )}
             </tbody>
           </table>
-          {!fetching && visible.length === 0 && (
+          {!fetching && items.length === 0 && (
             <p className="p-8 text-center text-sm text-slate-500">
               No appointments match your current search or filters.
             </p>
@@ -258,8 +262,8 @@ export default function DashboardPage() {
 
         <div className="flex flex-col items-center justify-between gap-2 sm:flex-row">
           <p className="text-xs text-slate-500">
-            Showing {startIndex}–{endIndex} of {filtered.length} appointment
-            {filtered.length === 1 ? "" : "s"}
+            Showing {startIndex}–{endIndex} of {total} appointment
+            {total === 1 ? "" : "s"}
           </p>
           <div className="flex items-center gap-2">
             <button
@@ -271,12 +275,12 @@ export default function DashboardPage() {
               Previous
             </button>
             <span className="px-2 text-sm text-slate-600">
-              Page {safePage} of {totalPages}
+              Page {safePage} of {safeTotalPages}
             </span>
             <button
               type="button"
-              disabled={safePage >= totalPages || filtered.length === 0}
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              disabled={safePage >= safeTotalPages || total === 0}
+              onClick={() => setPage((p) => Math.min(safeTotalPages, p + 1))}
               className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 disabled:opacity-40"
             >
               Next

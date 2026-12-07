@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   appointmentFormSchema,
+  getPostLoginRoute,
   isCalendarDate,
   isNotPastDate,
   loginSchema,
   MAX_UPLOAD_BYTES,
+  registerSchema,
   validateIdProofFile,
   validatePrescriptionFile,
 } from "./appointment";
@@ -118,5 +120,50 @@ describe("frontend validation schemas", () => {
     expect(isJwtExpired(`h.${encode({ exp: futureExp })}.s`)).toBe(false);
     expect(isJwtExpired(`h.${encode({ exp: pastExp })}.s`)).toBe(true);
     expect(isJwtExpired("malformed")).toBe(true);
+  });
+
+  it("validates patient registration form rules and role routing", () => {
+    expect(
+      registerSchema.safeParse({
+        name: "Asha Patel",
+        email: "asha@medislot.in",
+        password: "PatientPass123",
+        confirmPassword: "PatientPass123",
+      }).success
+    ).toBe(true);
+
+    // Weak password (no digits)
+    expect(
+      registerSchema.safeParse({
+        name: "Asha Patel",
+        email: "asha@medislot.in",
+        password: "OnlyLettersPassword",
+        confirmPassword: "OnlyLettersPassword",
+      }).success
+    ).toBe(false);
+
+    // Mismatched confirm password
+    expect(
+      registerSchema.safeParse({
+        name: "Asha Patel",
+        email: "asha@medislot.in",
+        password: "PatientPass123",
+        confirmPassword: "OtherPass123",
+      }).success
+    ).toBe(false);
+
+    // Invalid email & short name
+    expect(
+      registerSchema.safeParse({
+        name: "A",
+        email: "bad-email",
+        password: "PatientPass123",
+        confirmPassword: "PatientPass123",
+      }).success
+    ).toBe(false);
+
+    expect(getPostLoginRoute("PATIENT")).toBe("/dashboard");
+    expect(getPostLoginRoute("DOCTOR")).toBe("/dashboard");
+    expect(getPostLoginRoute("ADMIN")).toBe("/dashboard");
   });
 });

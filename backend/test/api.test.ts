@@ -118,6 +118,30 @@ function createInMemoryDeps() {
         return { Items: matched };
       }
 
+      if (cmdName === "PutCommand") {
+        const tableName = String(input.TableName);
+        const t = tables[tableName];
+        const pk = keyName(tableName);
+        const item = input.Item as Record<string, unknown>;
+        const keyVal = String(item[pk]);
+        const existing = t.get(keyVal);
+        if (
+          !checkCondition(
+            tableName,
+            existing,
+            input.ConditionExpression as string | undefined,
+            input.ExpressionAttributeNames as Record<string, string> | undefined,
+            input.ExpressionAttributeValues as Record<string, unknown> | undefined
+          )
+        ) {
+          const err = new Error("ConditionalCheckFailedException");
+          err.name = "ConditionalCheckFailedException";
+          throw err;
+        }
+        t.set(keyVal, { ...item });
+        return {};
+      }
+
       if (cmdName === "UpdateCommand") {
         const tableName = String(input.TableName);
         const t = tables[tableName];
@@ -800,20 +824,22 @@ describe("MediSlot API integration & security suite", () => {
       }
     });
 
-    it("paginates 10 records per page across 200 records and combines search/status/date filters", async () => {
-      const page1 = parseRes(
+    it("defaults page size to 10 across 200 records and combines search/status/date/patient filters", async () => {
+      const defaultPage = parseRes(
         await apiHandler(
           makeEvent("GET", "/appointments", {
             token: doctor1Token,
-            query: { page: "1", limit: "10" },
           })
         )
       );
-      expect(page1.status).toBe(200);
-      expect(page1.body.total).toBe(200);
-      expect(page1.body.totalPages).toBe(20);
-      expect(page1.body.items).toHaveLength(10);
-      expect(page1.body.items[0].appointmentId).toBe("apt_test_001");
+      expect(defaultPage.status).toBe(200);
+      expect(defaultPage.body.page).toBe(1);
+      expect(defaultPage.body.pageSize).toBe(10);
+      expect(defaultPage.body.total).toBe(200);
+      expect(defaultPage.body.totalPages).toBe(20);
+      expect(defaultPage.body.counts.total).toBe(200);
+      expect(defaultPage.body.items).toHaveLength(10);
+      expect(defaultPage.body.items[0].appointmentId).toBe("apt_test_001");
 
       const page2 = parseRes(
         await apiHandler(
@@ -827,7 +853,7 @@ describe("MediSlot API integration & security suite", () => {
       expect(page2.body.items).toHaveLength(10);
       expect(page2.body.items[0].appointmentId).toBe("apt_test_011");
 
-      // Search by patient name + status + date together
+      // Search by patient name + status + date + pagination together
       const combo = parseRes(
         await apiHandler(
           makeEvent("GET", "/appointments", {
@@ -847,6 +873,23 @@ describe("MediSlot API integration & security suite", () => {
       expect(combo.body.total).toBe(1);
       expect(combo.body.items[0].patientName).toBe("Asha Patel");
 
+      // Admin patientId filter
+      const adminByPatient = parseRes(
+        await apiHandler(
+          makeEvent("GET", "/appointments", {
+            token: adminToken,
+            query: { patientId: "pat_1", page: "1", limit: "10" },
+          })
+        )
+      );
+      expect(adminByPatient.status).toBe(200);
+      expect(adminByPatient.body.total).toBe(10);
+      expect(
+        adminByPatient.body.items.every(
+          (a: { patientId: string }) => a.patientId === "pat_1"
+        )
+      ).toBe(true);
+
       // Empty search result
       const empty = parseRes(
         await apiHandler(
@@ -861,13 +904,206 @@ describe("MediSlot API integration & security suite", () => {
       expect(empty.body.items).toHaveLength(0);
     });
 
-    it("scopes patient list queries to only that patient's records", async () => {
+    it("scopes patient list queries to only that patient even when query params attempt to target another patient", async () => {
       const p1List = parseRes(
-        await apiHandler(makeEvent("GET", "/appointments", { token: patient1Token }))
+        await apiHandler(
+          makeEvent("GET", "/appointments", {
+            token: patient1Token,
+            query: { patientId: "pat_2", doctorId: "doc_1" },
+          })
+        )
       );
       expect(p1List.status).toBe(200);
       expect(p1List.body.items.every((a: { patientId: string }) => a.patientId === "pat_1")).toBe(true);
       expect(p1List.body.total).toBe(10);
+    });
+  });
+
+  describe("6. Patient Registration & Security", () => {
+    it("registers a new PATIENT account with normalized email and BCrypt hash, then logs in", async () => {
+      const reg = parseRes(
+        await apiHandler(
+          makeEvent("POST", "/auth/register", {
+            body: {
+              name: "  Meera Nair  ",
+              email: "  Meera.Nair@MediSlot.in ",
+              password: "PatientPass123",
+              confirmPassword: "PatientPass123",
+            },
+          })
+        )
+      );
+
+      expect(reg.status).toBe(201);
+      expect(reg.body.user.name).toBe("Meera Nair");
+      expect(reg.body.user.email).toBe("meera.nair@medislot.in");
+      expect(reg.body.user.role).toBe("PATIENT");
+      expect(reg.body.user.passwordHash).toBeUndefined();
+
+      // Stored password must be BCrypt-hashed, not plaintext.
+      const stored = store.usersTable.get(reg.body.user.userId);
+      expect(stored).toBeDefined();
+      expect(typeof stored?.passwordHash).toBe("string");
+      expect(stored?.passwordHash).not.toBe("PatientPass123");
+      expect(String(stored?.passwordHash)).toMatch(/^\$2[aby]\$/);
+      expect(
+        await bcrypt.compare("PatientPass123", String(stored?.passwordHash))
+      ).toBe(true);
+
+      // Login using the newly registered account.
+      const loginRes = parseRes(
+        await apiHandler(
+          makeEvent("POST", "/auth/login", {
+            body: {
+              email: "meera.nair@medislot.in",
+              password: "PatientPass123",
+            },
+          })
+        )
+      );
+      expect(loginRes.status).toBe(200);
+      expect(loginRes.body.token).toBeTruthy();
+      expect(loginRes.body.user.role).toBe("PATIENT");
+
+      // Newly issued JWT works against protected endpoints.
+      const apptsRes = parseRes(
+        await apiHandler(
+          makeEvent("GET", "/appointments", { token: loginRes.body.token })
+        )
+      );
+      expect(apptsRes.status).toBe(200);
+    });
+
+    it("rejects duplicate emails sequentially and concurrently without overwriting existing users", async () => {
+      // Existing seeded email (asha@medislot.in) cannot be registered again.
+      const dupSeeded = parseRes(
+        await apiHandler(
+          makeEvent("POST", "/auth/register", {
+            body: {
+              name: "Duplicate Asha",
+              email: "ASHA@medislot.in",
+              password: "PatientPass123",
+              confirmPassword: "PatientPass123",
+            },
+          })
+        )
+      );
+      expect(dupSeeded.status).toBe(409);
+      expect(dupSeeded.body.error.code).toBe("EMAIL_ALREADY_EXISTS");
+
+      // Concurrent registration race on the exact same email: at most one succeeds.
+      const [c1, c2] = await Promise.all([
+        apiHandler(
+          makeEvent("POST", "/auth/register", {
+            body: {
+              name: "Concurrent One",
+              email: "race.patient@medislot.in",
+              password: "PatientPass123",
+              confirmPassword: "PatientPass123",
+            },
+          })
+        ),
+        apiHandler(
+          makeEvent("POST", "/auth/register", {
+            body: {
+              name: "Concurrent Two",
+              email: "race.patient@medislot.in",
+              password: "PatientPass123",
+              confirmPassword: "PatientPass123",
+            },
+          })
+        ),
+      ]);
+
+      const statuses = [parseRes(c1).status, parseRes(c2).status].sort();
+      expect(statuses).toEqual([201, 409]);
+    });
+
+    it("rejects invalid email, weak passwords, missing fields, and mismatched confirmPassword", async () => {
+      const badEmail = parseRes(
+        await apiHandler(
+          makeEvent("POST", "/auth/register", {
+            body: {
+              name: "Valid Name",
+              email: "not-an-email",
+              password: "PatientPass123",
+              confirmPassword: "PatientPass123",
+            },
+          })
+        )
+      );
+      expect(badEmail.status).toBe(400);
+
+      const weakShort = parseRes(
+        await apiHandler(
+          makeEvent("POST", "/auth/register", {
+            body: {
+              name: "Valid Name",
+              email: "weak1@medislot.in",
+              password: "Pass1",
+              confirmPassword: "Pass1",
+            },
+          })
+        )
+      );
+      expect(weakShort.status).toBe(400);
+
+      const weakNoNumber = parseRes(
+        await apiHandler(
+          makeEvent("POST", "/auth/register", {
+            body: {
+              name: "Valid Name",
+              email: "weak2@medislot.in",
+              password: "OnlyLettersPassword",
+              confirmPassword: "OnlyLettersPassword",
+            },
+          })
+        )
+      );
+      expect(weakNoNumber.status).toBe(400);
+
+      const mismatch = parseRes(
+        await apiHandler(
+          makeEvent("POST", "/auth/register", {
+            body: {
+              name: "Valid Name",
+              email: "mismatch@medislot.in",
+              password: "PatientPass123",
+              confirmPassword: "DifferentPass123",
+            },
+          })
+        )
+      );
+      expect(mismatch.status).toBe(400);
+
+      const missing = parseRes(
+        await apiHandler(
+          makeEvent("POST", "/auth/register", {
+            body: { email: "missing@medislot.in" },
+          })
+        )
+      );
+      expect(missing.status).toBe(400);
+    });
+
+    it("blocks role escalation attempts (ADMIN / DOCTOR / PATIENT supplied by client)", async () => {
+      for (const attemptedRole of ["ADMIN", "DOCTOR", "PATIENT"]) {
+        const res = parseRes(
+          await apiHandler(
+            makeEvent("POST", "/auth/register", {
+              body: {
+                name: "Escalation Attempt",
+                email: `esc_${attemptedRole.toLowerCase()}@medislot.in`,
+                password: "PatientPass123",
+                confirmPassword: "PatientPass123",
+                role: attemptedRole,
+              },
+            })
+          )
+        );
+        expect(res.status).toBe(403);
+        expect(res.body.error.code).toBe("ROLE_NOT_ALLOWED");
+      }
     });
   });
 });

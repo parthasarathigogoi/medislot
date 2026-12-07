@@ -62,5 +62,39 @@ describe("frontend api client", () => {
       status: 0,
       code: "NETWORK_ERROR",
     });
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          user: { userId: "usr_pat_1", name: "Asha", email: "asha@medislot.in", role: "PATIENT", mobile: "", createdAt: "" },
+          message: "Account created successfully. Please sign in.",
+        }),
+        { status: 201 }
+      )
+    );
+    const regOk = await api.register({
+      name: "Asha",
+      email: "asha@medislot.in",
+      password: "PatientPass123",
+      confirmPassword: "PatientPass123",
+    });
+    expect(regOk.user.role).toBe("PATIENT");
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: { code: "EMAIL_ALREADY_EXISTS", message: "An account with this email already exists." },
+        }),
+        { status: 409 }
+      )
+    );
+    await expect(
+      api.register({
+        name: "Asha",
+        email: "asha@medislot.in",
+        password: "PatientPass123",
+        confirmPassword: "PatientPass123",
+      })
+    ).rejects.toMatchObject({ status: 409, code: "EMAIL_ALREADY_EXISTS" });
   });
 });

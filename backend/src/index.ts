@@ -1,9 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from "aws-lambda";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import {
   DynamoDBDocumentClient,
   GetCommand,
+  PutCommand,
   QueryCommand,
   TransactWriteCommand,
   UpdateCommand,
@@ -72,13 +73,45 @@ const loginSchema = z.object({
   password: z.string().min(8).max(128),
 });
 
+const registerSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(2, "Full name must be at least 2 characters")
+      .max(80, "Full name is too long"),
+    email: z
+      .string()
+      .trim()
+      .email("Enter a valid email address")
+      .transform((x) => x.toLowerCase()),
+    password: z
+      .string()
+      .min(8, "Password must be at least 8 characters")
+      .max(128, "Password must be at most 128 characters")
+      .regex(
+        /^(?=.*[A-Za-z])(?=.*\d).+$/,
+        "Password must include at least one letter and one number"
+      ),
+    confirmPassword: z
+      .string()
+      .min(1, "Please confirm your password")
+      .max(128),
+  })
+  .strict()
+  .refine((data) => data.password === data.confirmPassword, {
+    message: "Passwords do not match",
+    path: ["confirmPassword"],
+  });
+
 class HttpError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
-    readonly details?: unknown
+    readonly details?: unknown,
+    readonly publicMessage?: string
   ) {
-    super(code);
+    super(publicMessage ?? code);
   }
 }
 
@@ -97,7 +130,8 @@ function parse<T>(schema: z.ZodType<T>, event: APIGatewayProxyEventV2): T {
     return schema.parse(JSON.parse(event.body ?? "{}"));
   } catch (e) {
     if (e instanceof z.ZodError) {
-      throw new HttpError(400, "VALIDATION_ERROR", e.flatten());
+      const firstIssue = e.issues[0]?.message ?? "Validation failed";
+      throw new HttpError(400, "VALIDATION_ERROR", e.flatten(), firstIssue);
     }
     throw new HttpError(400, "INVALID_JSON");
   }
@@ -204,6 +238,90 @@ export function createHandler(deps: AppDeps) {
       ExclusiveStartKey = r.LastEvaluatedKey;
     } while (ExclusiveStartKey);
     return items;
+  }
+
+  async function register(event: APIGatewayProxyEventV2) {
+    let rawBody: Record<string, unknown>;
+    try {
+      rawBody = JSON.parse(event.body ?? "{}") as Record<string, unknown>;
+    } catch {
+      throw new HttpError(400, "INVALID_JSON");
+    }
+
+    if (rawBody && typeof rawBody === "object" && "role" in rawBody) {
+      throw new HttpError(
+        403,
+        "ROLE_NOT_ALLOWED",
+        undefined,
+        "Self-registration only creates PATIENT accounts; role cannot be specified."
+      );
+    }
+
+    const body = parse(registerSchema, event);
+
+    const existing = await deps.ddb.send(
+      new QueryCommand({
+        TableName: deps.usersTable,
+        IndexName: "email-index",
+        KeyConditionExpression: "email = :e",
+        ExpressionAttributeValues: { ":e": body.email },
+        Limit: 1,
+      })
+    );
+    if ((existing.Items?.length ?? 0) > 0) {
+      throw new HttpError(
+        409,
+        "EMAIL_ALREADY_EXISTS",
+        undefined,
+        "An account with this email already exists."
+      );
+    }
+
+    const emailDigest = createHash("sha256")
+      .update(body.email)
+      .digest("hex")
+      .slice(0, 24);
+    const userId = `usr_pat_${emailDigest}`;
+    const passwordHash = await bcrypt.hash(body.password, 12);
+    const createdAt = getNow().toISOString();
+
+    try {
+      await deps.ddb.send(
+        new PutCommand({
+          TableName: deps.usersTable,
+          Item: {
+            userId,
+            name: body.name,
+            email: body.email,
+            passwordHash,
+            role: "PATIENT",
+            createdAt,
+          },
+          ConditionExpression: "attribute_not_exists(userId)",
+        })
+      );
+    } catch (e: unknown) {
+      if ((e as { name?: string })?.name === "ConditionalCheckFailedException") {
+        throw new HttpError(
+          409,
+          "EMAIL_ALREADY_EXISTS",
+          undefined,
+          "An account with this email already exists."
+        );
+      }
+      throw e;
+    }
+
+    return response(201, {
+      user: {
+        userId,
+        name: body.name,
+        email: body.email,
+        role: "PATIENT",
+        createdAt,
+      },
+      message: "Account created successfully. Please sign in.",
+    });
   }
 
   async function login(event: APIGatewayProxyEventV2) {
@@ -379,6 +497,13 @@ export function createHandler(deps: AppDeps) {
         : "doctorId = :id";
       ExpressionAttributeValues[":id"] = q.doctorId;
       if (q.date) ExpressionAttributeValues[":date"] = q.date;
+    } else if (q.patientId) {
+      IndexName = "patient-index";
+      KeyConditionExpression = q.date
+        ? "patientId = :id AND appointmentDate = :date"
+        : "patientId = :id";
+      ExpressionAttributeValues[":id"] = q.patientId;
+      if (q.date) ExpressionAttributeValues[":date"] = q.date;
     } else if (q.date) {
       IndexName = "date-index";
       KeyConditionExpression = "appointmentDate = :date";
@@ -394,8 +519,19 @@ export function createHandler(deps: AppDeps) {
       ExpressionAttributeValues,
     });
 
+    const counts = {
+      total: rawItems.length,
+      BOOKED: rawItems.filter((item) => item.status === "BOOKED").length,
+      CONFIRMED: rawItems.filter((item) => item.status === "CONFIRMED").length,
+      COMPLETED: rawItems.filter((item) => item.status === "COMPLETED").length,
+      CANCELLED: rawItems.filter((item) => item.status === "CANCELLED").length,
+    };
+
     const needle = (q.search ?? q.patientName ?? "").trim().toLowerCase();
     const filtered = rawItems.filter((item) => {
+      if (who.role !== "PATIENT" && q.patientId && item.patientId !== q.patientId) {
+        return false;
+      }
       if (q.status && item.status !== q.status) return false;
       if (q.date && item.appointmentDate !== q.date) return false;
       if (!needle) return true;
@@ -409,30 +545,18 @@ export function createHandler(deps: AppDeps) {
       );
     });
 
-    const hasPagination = q.page !== undefined || q.limit !== undefined;
-    const parsedPage = q.page ? Number(q.page) : 1;
-    const parsedLimit = q.limit ? Number(q.limit) : 10;
+    const parsedPage = q.page !== undefined ? Number(q.page) : 1;
+    const parsedLimit = q.limit !== undefined ? Number(q.limit) : 10;
 
     if (
-      hasPagination &&
-      (!Number.isInteger(parsedPage) ||
-        parsedPage < 1 ||
-        !Number.isInteger(parsedLimit) ||
-        parsedLimit < 1 ||
-        parsedLimit > 100)
+      !Number.isInteger(parsedPage) ||
+      parsedPage < 1 ||
+      !Number.isInteger(parsedLimit) ||
+      parsedLimit < 1 ||
+      parsedLimit > 100
     ) {
       throw new HttpError(400, "VALIDATION_ERROR", {
         pagination: ["page must be >= 1 and limit must be between 1 and 100"],
-      });
-    }
-
-    if (!hasPagination) {
-      return response(200, {
-        items: filtered,
-        total: filtered.length,
-        page: 1,
-        pageSize: filtered.length || 10,
-        totalPages: filtered.length ? 1 : 0,
       });
     }
 
@@ -443,7 +567,8 @@ export function createHandler(deps: AppDeps) {
       total: filtered.length,
       page: parsedPage,
       pageSize: parsedLimit,
-      totalPages: Math.ceil(filtered.length / parsedLimit),
+      totalPages: filtered.length ? Math.ceil(filtered.length / parsedLimit) : 0,
+      counts,
     });
   }
 
@@ -774,6 +899,7 @@ export function createHandler(deps: AppDeps) {
       const method = event.requestContext.http.method.toUpperCase();
       const path = normalizePath(event.rawPath);
 
+      if (method === "POST" && path === "/auth/register") return withOrigin(await register(event));
       if (method === "POST" && path === "/auth/login") return withOrigin(await login(event));
       if (method === "GET" && path === "/doctors") return withOrigin(await doctors(event));
       if (method === "POST" && path === "/appointments") {
@@ -837,7 +963,13 @@ export function createHandler(deps: AppDeps) {
       if (e instanceof HttpError) {
         return response(
           e.status,
-          { error: { code: e.code, details: e.details } },
+          {
+            error: {
+              code: e.code,
+              ...(e.publicMessage ? { message: e.publicMessage } : {}),
+              ...(e.details !== undefined ? { details: e.details } : {}),
+            },
+          },
           requestOrigin
         );
       }

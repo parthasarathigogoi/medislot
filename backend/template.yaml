@@ -146,6 +146,7 @@ Resources:
             - Effect: Allow
               Action:
                 - dynamodb:GetItem
+                - dynamodb:PutItem
                 - dynamodb:Query
               Resource:
                 - !GetAtt UsersTable.Arn
@@ -208,6 +209,14 @@ Resources:
     Properties:
       ApiId: !If [UseExistingApi, !Ref ExistingApiId, !Ref FallbackHttpApi]
       RouteKey: 'POST /auth/login'
+      AuthorizationType: NONE
+      Target: !Sub 'integrations/${ApiLambdaIntegration}'
+
+  AuthRegisterRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !If [UseExistingApi, !Ref ExistingApiId, !Ref FallbackHttpApi]
+      RouteKey: 'POST /auth/register'
       AuthorizationType: NONE
       Target: !Sub 'integrations/${ApiLambdaIntegration}'
 

@@ -57,6 +57,26 @@ npm run lint        # eslint
 npm run build       # Produces static export in frontend/out/
 ```
 
+## Frontend Deployment to Private S3 + CloudFront (Separate from SAM Deploy)
+
+SAM provisions the private `FrontendBucket` and `FrontendDistribution`, while uploading the Next.js static export (`frontend/out/`) and invalidating CloudFront are executed separately after stack deployment:
+
+```bash
+# 1. Read stack outputs
+FRONTEND_BUCKET=$(aws cloudformation describe-stacks --profile medislot --region ap-south-1 --stack-name medislot-prod --query "Stacks[0].Outputs[?OutputKey=='FrontendBucketName'].OutputValue" --output text)
+DIST_ID=$(aws cloudformation describe-stacks --profile medislot --region ap-south-1 --stack-name medislot-prod --query "Stacks[0].Outputs[?OutputKey=='CloudFrontDistributionId'].OutputValue" --output text)
+
+# 2. Build static export pointing to API Gateway
+cd frontend
+NEXT_PUBLIC_API_BASE_URL="https://o8agjln93b.execute-api.ap-south-1.amazonaws.com" npm run build
+
+# 3. Upload static files to the private FrontendBucket (never make bucket public)
+aws s3 sync out/ "s3://${FRONTEND_BUCKET}/" --delete --profile medislot --region ap-south-1
+
+# 4. Invalidate CloudFront edge cache
+aws cloudfront create-invalidation --profile medislot --distribution-id "${DIST_ID}" --paths "/*"
+```
+
 ## Documentation
 
 - [API Documentation](API_DOCUMENTATION.md)

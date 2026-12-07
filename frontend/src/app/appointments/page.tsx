@@ -58,8 +58,8 @@ export default function AppointmentsPage() {
     let cancelled = false;
     const query =
       user?.role === "ADMIN"
-        ? `?date=${new Date().toISOString().slice(0, 10)}`
-        : "";
+        ? `?date=${new Date().toISOString().slice(0, 10)}&limit=100`
+        : "?limit=100";
 
     api
       .appointments(token, query)

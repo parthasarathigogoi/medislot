@@ -71,6 +71,50 @@ export const loginSchema = z.object({
 
 export type LoginFormValues = z.infer<typeof loginSchema>;
 
+export const registerSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(2, "Full name must be at least 2 characters")
+      .max(80, "Full name is too long"),
+    email: z
+      .string()
+      .trim()
+      .min(1, "Email address is required")
+      .email("Enter a valid email address"),
+    password: z
+      .string()
+      .min(8, "Password must be at least 8 characters")
+      .max(128, "Password is too long")
+      .regex(
+        /^(?=.*[A-Za-z])(?=.*\d).+$/,
+        "Password must include at least one letter and one number"
+      ),
+    confirmPassword: z
+      .string()
+      .min(1, "Please confirm your password")
+      .max(128, "Password is too long"),
+  })
+  .refine((data) => data.password === data.confirmPassword, {
+    message: "Passwords do not match",
+    path: ["confirmPassword"],
+  });
+
+export type RegisterFormValues = z.infer<typeof registerSchema>;
+
+export function getPostLoginRoute(role: "PATIENT" | "DOCTOR" | "ADMIN"): string {
+  switch (role) {
+    case "ADMIN":
+      return "/dashboard";
+    case "DOCTOR":
+      return "/dashboard";
+    case "PATIENT":
+    default:
+      return "/dashboard";
+  }
+}
+
 export const appointmentFormSchema = z.object({
   patientName: z
     .string()

@@ -22,15 +22,15 @@ Creates a `BOOKED` appointment. Body: `doctorId`, `appointmentDate` (`YYYY-MM-DD
 
 ### `GET /appointments` (Authenticated)
 
-- **Patient:** Sees only their own appointments (`patient-index`).
-- **Doctor:** Sees only appointments assigned to them (`doctor-date-index`).
-- **Admin:** Must provide `?doctorId=<id>` or `?date=YYYY-MM-DD`.
+- **Patient:** Sees only their own appointments (`patient-index`); any `patientId` or `doctorId` query parameter is ignored.
+- **Doctor:** Sees only appointments assigned to them (`doctor-date-index`), optionally narrowed by `patientId`.
+- **Admin:** Must provide `?doctorId=<id>`, `?patientId=<id>`, or `?date=YYYY-MM-DD`.
 
 Supported query filters & pagination:
 - `status=BOOKED|CONFIRMED|COMPLETED|CANCELLED`
 - `date=YYYY-MM-DD` (validated calendar date)
 - `search=<term>` (case-insensitive match on `patientName`, `appointmentId`, or `doctorId`)
-- `page=<n>&limit=<1..100>` (defaults to `limit=10` when `page` is supplied; response shape: `{ items, total, page, pageSize, totalPages }`)
+- `page=<n>&limit=<1..100>` (defaults to `page=1`, `limit=10`; response shape: `{ items, total, page, pageSize, totalPages, counts }`)
 
 ### `GET /appointments/{id}` (Owner / assigned doctor / Admin)
 

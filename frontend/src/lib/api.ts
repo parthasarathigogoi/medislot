@@ -52,12 +52,21 @@ async function request<T>(
   return data as T;
 }
 
+export interface AppointmentStatusCounts {
+  total: number;
+  BOOKED: number;
+  CONFIRMED: number;
+  COMPLETED: number;
+  CANCELLED: number;
+}
+
 export interface AppointmentListResponse {
   items: Appointment[];
   total?: number;
   page?: number;
   pageSize?: number;
   totalPages?: number;
+  counts?: AppointmentStatusCounts;
 }
 
 export const api = {
@@ -65,6 +74,16 @@ export const api = {
     request<{ token: string; user: User }>("/auth/login", undefined, {
       method: "POST",
       body: JSON.stringify({ email, password }),
+    }),
+  register: (body: {
+    name: string;
+    email: string;
+    password: string;
+    confirmPassword: string;
+  }) =>
+    request<{ user: User; message: string }>("/auth/register", undefined, {
+      method: "POST",
+      body: JSON.stringify(body),
     }),
   appointments: (token: string, query = "") =>
     request<AppointmentListResponse>(`/appointments${query}`, token),
