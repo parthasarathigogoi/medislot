@@ -1,5 +1,62 @@
 import { z } from "zod";
 
+export const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
+export const ID_PROOF_MIME_TYPES = ["application/pdf", "image/jpeg"] as const;
+export const PRESCRIPTION_MIME_TYPES = ["application/pdf"] as const;
+
+export function isCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  return (
+    parsed.getUTCFullYear() === year &&
+    parsed.getUTCMonth() === month - 1 &&
+    parsed.getUTCDate() === day
+  );
+}
+
+export function getTodayDateString(now = new Date()): string {
+  const ist = new Date(now.getTime() + 330 * 60 * 1000);
+  return ist.toISOString().slice(0, 10);
+}
+
+export function isNotPastDate(value: string, now = new Date()): boolean {
+  return isCalendarDate(value) && value >= getTodayDateString(now);
+}
+
+export function validateIdProofFile(
+  file: Pick<File, "name" | "type" | "size">
+): string | null {
+  const lower = file.name.toLowerCase();
+  const validMime =
+    file.type === "application/pdf" || file.type === "image/jpeg";
+  const validExt =
+    (file.type === "application/pdf" && lower.endsWith(".pdf")) ||
+    (file.type === "image/jpeg" &&
+      (lower.endsWith(".jpg") || lower.endsWith(".jpeg")));
+
+  if (!validMime || !validExt) {
+    return "ID proof must be a PDF or JPG/JPEG file.";
+  }
+  if (file.size <= 0 || file.size > MAX_UPLOAD_BYTES) {
+    return "ID proof must be 2 MB or smaller.";
+  }
+  return null;
+}
+
+export function validatePrescriptionFile(
+  file: Pick<File, "name" | "type" | "size">
+): string | null {
+  const lower = file.name.toLowerCase();
+  if (file.type !== "application/pdf" || !lower.endsWith(".pdf")) {
+    return "Prescription must be a PDF file.";
+  }
+  if (file.size <= 0 || file.size > MAX_UPLOAD_BYTES) {
+    return "Prescription must be 2 MB or smaller.";
+  }
+  return null;
+}
+
 export const loginSchema = z.object({
   email: z
     .string()
@@ -8,7 +65,8 @@ export const loginSchema = z.object({
     .email("Enter a valid email address"),
   password: z
     .string()
-    .min(6, "Password must be at least 6 characters"),
+    .min(8, "Password must be at least 8 characters")
+    .max(128, "Password is too long"),
 });
 
 export type LoginFormValues = z.infer<typeof loginSchema>;
@@ -22,10 +80,13 @@ export const appointmentFormSchema = z.object({
   doctorId: z.string().min(1, "Please select a doctor"),
   appointmentDate: z
     .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/, "Select a valid date (YYYY-MM-DD)"),
+    .refine(isCalendarDate, "Select a valid calendar date (YYYY-MM-DD)"),
   appointmentTime: z
     .string()
-    .regex(/^\d{2}:\d{2}$/, "Select a valid time slot (HH:MM)"),
+    .regex(
+      /^([01]\d|2[0-3]):[0-5]\d$/,
+      "Select a valid 24-hour time slot (HH:MM)"
+    ),
   status: z.enum(["BOOKED", "CONFIRMED", "COMPLETED", "CANCELLED"]),
   idProofKey: z.string().trim().max(200).optional(),
   prescriptionKey: z.string().trim().max(200).optional(),

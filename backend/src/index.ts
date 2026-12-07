@@ -1,59 +1,836 @@
 import { randomUUID } from "node:crypto";
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from "aws-lambda";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { DeleteCommand, DynamoDBDocumentClient, GetCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
-import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import {
+  DynamoDBDocumentClient,
+  GetCommand,
+  QueryCommand,
+  TransactWriteCommand,
+  UpdateCommand,
+} from "@aws-sdk/lib-dynamodb";
+import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { z } from "zod";
+import {
+  appointmentDateSchema,
+  appointmentTimeSchema,
+  canTransition,
+  idProofUploadSchema,
+  isNotPastDate,
+  prescriptionUploadSchema,
+  type AppointmentStatus,
+} from "./validation.js";
 
-const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
-const s3 = new S3Client({});
-const users = mustEnv("USERS_TABLE"); const appointments = mustEnv("APPOINTMENTS_TABLE");
-const locks = mustEnv("SLOT_LOCKS_TABLE"); const bucket = mustEnv("DOCUMENTS_BUCKET");
-const jwtSecret = mustEnv("JWT_SECRET");
-type Role = "PATIENT" | "DOCTOR" | "ADMIN";
-type Claims = { sub: string; role: Role; name: string };
-const roles = ["PATIENT", "DOCTOR", "ADMIN"] as const;
-const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/); const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
-const createSchema = z.object({ doctorId: z.string().min(1), appointmentDate: date, appointmentTime: time, reason: z.string().trim().max(500).optional(), idProofKey: z.string().max(512).optional() });
-const updateSchema = z.object({ doctorId: z.string().min(1).optional(), appointmentDate: date.optional(), appointmentTime: time.optional(), reason: z.string().trim().max(500).optional(), status: z.enum(["BOOKED", "CONFIRMED", "COMPLETED", "CANCELLED"]).optional() }).refine(x => Object.keys(x).length > 0);
-const loginSchema = z.object({ email: z.string().trim().email().transform(x => x.toLowerCase()), password: z.string().min(8).max(128) });
-const uploadSchema = z.object({ filename: z.string().regex(/^[A-Za-z0-9._-]+$/).max(160), contentType: z.string().max(100) });
-function mustEnv(name: string) { const value = process.env[name]; if (!value) throw new Error(`Missing required environment variable: ${name}`); return value; }
-function response(statusCode: number, body: unknown): APIGatewayProxyResultV2 { return { statusCode, headers: { "content-type": "application/json", "access-control-allow-origin": "http://localhost:3000" }, body: JSON.stringify(body) }; }
-function parse<T>(schema: z.ZodType<T>, event: APIGatewayProxyEventV2): T { try { return schema.parse(JSON.parse(event.body ?? "{}")); } catch (e) { if (e instanceof z.ZodError) throw new HttpError(400, "VALIDATION_ERROR", e.flatten()); throw new HttpError(400, "INVALID_JSON"); } }
-class HttpError extends Error { constructor(readonly status: number, readonly code: string, readonly details?: unknown) { super(code); } }
-function actor(event: APIGatewayProxyEventV2, allowed?: readonly Role[]): Claims { const token = event.headers.authorization?.replace(/^Bearer\s+/i, ""); if (!token) throw new HttpError(401, "AUTHENTICATION_REQUIRED"); try { const decoded = jwt.verify(token, jwtSecret) as Claims; if (!decoded.sub || !roles.includes(decoded.role)) throw new Error(); if (allowed && !allowed.includes(decoded.role)) throw new HttpError(403, "FORBIDDEN"); return decoded; } catch (e) { if (e instanceof HttpError) throw e; throw new HttpError(401, "INVALID_TOKEN"); } }
-function slotKey(doctorId: string, day: string, at: string) { return `${doctorId}#${day}#${at}`; }
-function canAccess(a: any, who: Claims) {
-  return who.role === "ADMIN" || (who.role === "PATIENT" ? a.patientId === who.sub : a.doctorId === who.sub);
+export type Role = "PATIENT" | "DOCTOR" | "ADMIN";
+export type Claims = { sub: string; role: Role; name: string };
+
+export interface AppDeps {
+  ddb: Pick<DynamoDBDocumentClient, "send">;
+  s3: S3Client;
+  presign: typeof getSignedUrl;
+  usersTable: string;
+  appointmentsTable: string;
+  locksTable: string;
+  bucket: string;
+  jwtSecret: string;
+  allowedOrigin: string;
+  now?: () => Date;
 }
-async function getAppointment(id: string) { const r = await ddb.send(new GetCommand({ TableName: appointments, Key: { appointmentId: id } })); if (!r.Item) throw new HttpError(404, "APPOINTMENT_NOT_FOUND"); return r.Item; }
 
-export const handler = async (event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> => {
- try { const method = event.requestContext.http.method; const path = event.rawPath; const id = event.pathParameters?.id;
-  if (method === "POST" && path === "/auth/login") return login(event);
-  if (method === "GET" && path === "/doctors") return doctors(event);
-  if (method === "POST" && path === "/appointments") return create(event);
-  if (method === "GET" && path === "/appointments") return search(event);
-  if (id && method === "GET") return detail(event, id);
-  if (id && method === "PATCH") return update(event, id);
-  if (id && method === "DELETE") return cancel(event, id);
-  if (id && method === "POST" && path.endsWith("/id-proof/upload-url")) return idProofUpload(event, id);
-  if (id && method === "POST" && path.endsWith("/prescription/upload-url")) return prescriptionUpload(event, id);
-  return response(404, { error: { code: "NOT_FOUND" } });
- } catch (e: any) { if (e instanceof HttpError) return response(e.status, { error: { code: e.code, details: e.details } }); if (e?.name === "TransactionCanceledException") return response(409, { error: { code: "SLOT_NOT_AVAILABLE", message: "Slot Not Available" } }); if (e?.name === "ConditionalCheckFailedException") return response(409, { error: { code: "CONCURRENT_UPDATE" } }); console.error(e); return response(500, { error: { code: "INTERNAL_ERROR" } }); }
+const roles = ["PATIENT", "DOCTOR", "ADMIN"] as const;
+
+const createSchema = z.object({
+  doctorId: z.string().min(1),
+  appointmentDate: appointmentDateSchema,
+  appointmentTime: appointmentTimeSchema,
+  reason: z.string().trim().max(500).optional(),
+  idProofKey: z
+    .string()
+    .max(512)
+    .regex(/^id-proofs\/[A-Za-z0-9_-]+\/[A-Za-z0-9._-]+$/, "Invalid ID proof key")
+    .refine((k) => !k.includes(".."), "Invalid ID proof key")
+    .optional(),
+});
+
+const updateSchema = z
+  .object({
+    doctorId: z.string().min(1).optional(),
+    appointmentDate: appointmentDateSchema.optional(),
+    appointmentTime: appointmentTimeSchema.optional(),
+    reason: z.string().trim().max(500).optional(),
+    status: z.enum(["BOOKED", "CONFIRMED", "COMPLETED", "CANCELLED"]).optional(),
+  })
+  .refine((x) => Object.keys(x).length > 0, "At least one field is required");
+
+const loginSchema = z.object({
+  email: z.string().trim().email().transform((x) => x.toLowerCase()),
+  password: z.string().min(8).max(128),
+});
+
+class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    readonly details?: unknown
+  ) {
+    super(code);
+  }
+}
+
+function mustEnv(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`Missing required environment variable: ${name}`);
+  return value;
+}
+
+function slotKey(doctorId: string, day: string, at: string): string {
+  return `${doctorId}#${day}#${at}`;
+}
+
+function parse<T>(schema: z.ZodType<T>, event: APIGatewayProxyEventV2): T {
+  try {
+    return schema.parse(JSON.parse(event.body ?? "{}"));
+  } catch (e) {
+    if (e instanceof z.ZodError) {
+      throw new HttpError(400, "VALIDATION_ERROR", e.flatten());
+    }
+    throw new HttpError(400, "INVALID_JSON");
+  }
+}
+
+function normalizePath(rawPath: string): string {
+  if (!rawPath || rawPath === "/") return "/";
+  return rawPath.replace(/\/+$/, "");
+}
+
+function canAccess(
+  appointment: Record<string, unknown>,
+  who: Claims
+): boolean {
+  if (who.role === "ADMIN") return true;
+  if (who.role === "PATIENT") return appointment.patientId === who.sub;
+  return appointment.doctorId === who.sub;
+}
+
+export function createHandler(deps: AppDeps) {
+  const getNow = () => deps.now?.() ?? new Date();
+
+  function response(statusCode: number, body: unknown): APIGatewayProxyResultV2 {
+    return {
+      statusCode,
+      headers: {
+        "content-type": "application/json",
+        "access-control-allow-origin": deps.allowedOrigin,
+      },
+      body: JSON.stringify(body),
+    };
+  }
+
+  function actor(event: APIGatewayProxyEventV2, allowed?: readonly Role[]): Claims {
+    const rawHeader =
+      event.headers?.authorization ?? event.headers?.Authorization;
+    const match = rawHeader?.match(/^Bearer\s+(\S+)$/i);
+    const token = match?.[1];
+    if (!token) throw new HttpError(401, "AUTHENTICATION_REQUIRED");
+
+    try {
+      const decoded = jwt.verify(token, deps.jwtSecret, {
+        algorithms: ["HS256"],
+      }) as Claims;
+      if (!decoded.sub || !roles.includes(decoded.role)) {
+        throw new Error("Invalid claims");
+      }
+      if (allowed && !allowed.includes(decoded.role)) {
+        throw new HttpError(403, "FORBIDDEN");
+      }
+      return decoded;
+    } catch (e) {
+      if (e instanceof HttpError) throw e;
+      throw new HttpError(401, "INVALID_TOKEN");
+    }
+  }
+
+  async function getAppointment(id: string): Promise<Record<string, unknown>> {
+    const r = await deps.ddb.send(
+      new GetCommand({
+        TableName: deps.appointmentsTable,
+        Key: { appointmentId: id },
+      })
+    );
+    if (!r.Item) throw new HttpError(404, "APPOINTMENT_NOT_FOUND");
+    return r.Item;
+  }
+
+  async function queryAll(
+    input: ConstructorParameters<typeof QueryCommand>[0]
+  ): Promise<Record<string, unknown>[]> {
+    const items: Record<string, unknown>[] = [];
+    let ExclusiveStartKey: Record<string, unknown> | undefined;
+    do {
+      const r = await deps.ddb.send(
+        new QueryCommand({
+          ...input,
+          ExclusiveStartKey,
+        })
+      );
+      if (r.Items?.length) items.push(...r.Items);
+      ExclusiveStartKey = r.LastEvaluatedKey;
+    } while (ExclusiveStartKey);
+    return items;
+  }
+
+  async function login(event: APIGatewayProxyEventV2) {
+    const body = parse(loginSchema, event);
+    const r = await deps.ddb.send(
+      new QueryCommand({
+        TableName: deps.usersTable,
+        IndexName: "email-index",
+        KeyConditionExpression: "email = :e",
+        ExpressionAttributeValues: { ":e": body.email },
+        Limit: 1,
+      })
+    );
+    const user = r.Items?.[0];
+    if (
+      !user ||
+      typeof user.passwordHash !== "string" ||
+      !(await bcrypt.compare(body.password, user.passwordHash))
+    ) {
+      throw new HttpError(401, "INVALID_CREDENTIALS");
+    }
+    const token = jwt.sign(
+      { sub: user.userId, role: user.role, name: user.name },
+      deps.jwtSecret,
+      { algorithm: "HS256", expiresIn: 28_800 }
+    );
+    return response(200, {
+      token,
+      user: {
+        userId: user.userId,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+      },
+    });
+  }
+
+  async function doctors(event: APIGatewayProxyEventV2) {
+    actor(event);
+    const items = await queryAll({
+      TableName: deps.usersTable,
+      IndexName: "role-index",
+      KeyConditionExpression: "#role = :role",
+      ExpressionAttributeNames: { "#role": "role" },
+      ExpressionAttributeValues: { ":role": "DOCTOR" },
+    });
+    return response(200, {
+      items: items.map(({ passwordHash: _ph, ...doctor }) => doctor),
+    });
+  }
+
+  async function create(event: APIGatewayProxyEventV2) {
+    const who = actor(event, ["PATIENT"]);
+    const input = parse(createSchema, event);
+    const nowDate = getNow();
+    if (!isNotPastDate(input.appointmentDate, nowDate)) {
+      throw new HttpError(400, "VALIDATION_ERROR", {
+        appointmentDate: ["Appointment date cannot be in the past"],
+      });
+    }
+
+    const doctor = await deps.ddb.send(
+      new GetCommand({
+        TableName: deps.usersTable,
+        Key: { userId: input.doctorId },
+      })
+    );
+    if (doctor.Item?.role !== "DOCTOR") {
+      throw new HttpError(400, "INVALID_DOCTOR");
+    }
+
+    const appointmentId = `apt_${randomUUID()}`;
+    const now = nowDate.toISOString();
+    const key = slotKey(
+      input.doctorId,
+      input.appointmentDate,
+      input.appointmentTime
+    );
+
+    await deps.ddb.send(
+      new TransactWriteCommand({
+        TransactItems: [
+          {
+            Put: {
+              TableName: deps.locksTable,
+              Item: {
+                slotKey: key,
+                appointmentId,
+                doctorId: input.doctorId,
+                patientId: who.sub,
+                appointmentDate: input.appointmentDate,
+                appointmentTime: input.appointmentTime,
+                createdAt: now,
+              },
+              ConditionExpression: "attribute_not_exists(slotKey)",
+            },
+          },
+          {
+            Put: {
+              TableName: deps.appointmentsTable,
+              Item: {
+                appointmentId,
+                patientId: who.sub,
+                patientName: who.name,
+                doctorId: input.doctorId,
+                appointmentDate: input.appointmentDate,
+                appointmentTime: input.appointmentTime,
+                slotKey: key,
+                status: "BOOKED",
+                reason: input.reason ?? null,
+                idProofKey: input.idProofKey ?? null,
+                prescriptionKey: null,
+                createdAt: now,
+                updatedAt: now,
+              },
+              ConditionExpression: "attribute_not_exists(appointmentId)",
+            },
+          },
+        ],
+      })
+    );
+
+    return response(201, { appointmentId, status: "BOOKED", slotKey: key });
+  }
+
+  async function detail(event: APIGatewayProxyEventV2, id: string) {
+    const who = actor(event);
+    const a = await getAppointment(id);
+    if (!canAccess(a, who)) throw new HttpError(403, "FORBIDDEN");
+    return response(200, a);
+  }
+
+  async function search(event: APIGatewayProxyEventV2) {
+    const who = actor(event);
+    const q = event.queryStringParameters ?? {};
+
+    if (q.date && !appointmentDateSchema.safeParse(q.date).success) {
+      throw new HttpError(400, "VALIDATION_ERROR", {
+        date: ["Use a real date in YYYY-MM-DD format"],
+      });
+    }
+    if (
+      q.status &&
+      !["BOOKED", "CONFIRMED", "COMPLETED", "CANCELLED"].includes(q.status)
+    ) {
+      throw new HttpError(400, "VALIDATION_ERROR", {
+        status: ["Invalid status filter"],
+      });
+    }
+
+    let IndexName: string;
+    let KeyConditionExpression: string;
+    const ExpressionAttributeValues: Record<string, string> = {};
+
+    if (who.role === "PATIENT") {
+      IndexName = "patient-index";
+      KeyConditionExpression = q.date
+        ? "patientId = :id AND appointmentDate = :date"
+        : "patientId = :id";
+      ExpressionAttributeValues[":id"] = who.sub;
+      if (q.date) ExpressionAttributeValues[":date"] = q.date;
+    } else if (who.role === "DOCTOR") {
+      IndexName = "doctor-date-index";
+      KeyConditionExpression = q.date
+        ? "doctorId = :id AND appointmentDate = :date"
+        : "doctorId = :id";
+      ExpressionAttributeValues[":id"] = who.sub;
+      if (q.date) ExpressionAttributeValues[":date"] = q.date;
+    } else if (q.doctorId) {
+      IndexName = "doctor-date-index";
+      KeyConditionExpression = q.date
+        ? "doctorId = :id AND appointmentDate = :date"
+        : "doctorId = :id";
+      ExpressionAttributeValues[":id"] = q.doctorId;
+      if (q.date) ExpressionAttributeValues[":date"] = q.date;
+    } else if (q.date) {
+      IndexName = "date-index";
+      KeyConditionExpression = "appointmentDate = :date";
+      ExpressionAttributeValues[":date"] = q.date;
+    } else {
+      throw new HttpError(400, "DOCTOR_ID_OR_DATE_REQUIRED");
+    }
+
+    const rawItems = await queryAll({
+      TableName: deps.appointmentsTable,
+      IndexName,
+      KeyConditionExpression,
+      ExpressionAttributeValues,
+    });
+
+    const needle = (q.search ?? q.patientName ?? "").trim().toLowerCase();
+    const filtered = rawItems.filter((item) => {
+      if (q.status && item.status !== q.status) return false;
+      if (q.date && item.appointmentDate !== q.date) return false;
+      if (!needle) return true;
+      const patientName = String(item.patientName ?? "").toLowerCase();
+      const appointmentId = String(item.appointmentId ?? "").toLowerCase();
+      const doctorId = String(item.doctorId ?? "").toLowerCase();
+      return (
+        patientName.includes(needle) ||
+        appointmentId.includes(needle) ||
+        doctorId.includes(needle)
+      );
+    });
+
+    const hasPagination = q.page !== undefined || q.limit !== undefined;
+    const parsedPage = q.page ? Number(q.page) : 1;
+    const parsedLimit = q.limit ? Number(q.limit) : 10;
+
+    if (
+      hasPagination &&
+      (!Number.isInteger(parsedPage) ||
+        parsedPage < 1 ||
+        !Number.isInteger(parsedLimit) ||
+        parsedLimit < 1 ||
+        parsedLimit > 100)
+    ) {
+      throw new HttpError(400, "VALIDATION_ERROR", {
+        pagination: ["page must be >= 1 and limit must be between 1 and 100"],
+      });
+    }
+
+    if (!hasPagination) {
+      return response(200, {
+        items: filtered,
+        total: filtered.length,
+        page: 1,
+        pageSize: filtered.length || 10,
+        totalPages: filtered.length ? 1 : 0,
+      });
+    }
+
+    const start = (parsedPage - 1) * parsedLimit;
+    const pagedItems = filtered.slice(start, start + parsedLimit);
+    return response(200, {
+      items: pagedItems,
+      total: filtered.length,
+      page: parsedPage,
+      pageSize: parsedLimit,
+      totalPages: Math.ceil(filtered.length / parsedLimit),
+    });
+  }
+
+  async function cancel(event: APIGatewayProxyEventV2, id: string) {
+    const who = actor(event);
+    const a = await getAppointment(id);
+    if (!canAccess(a, who)) throw new HttpError(403, "FORBIDDEN");
+
+    const status = String(a.status) as AppointmentStatus;
+    if (!canTransition(status, "CANCELLED")) {
+      throw new HttpError(409, "INVALID_STATUS_TRANSITION");
+    }
+
+    const now = getNow().toISOString();
+    await deps.ddb.send(
+      new TransactWriteCommand({
+        TransactItems: [
+          {
+            Update: {
+              TableName: deps.appointmentsTable,
+              Key: { appointmentId: id },
+              UpdateExpression: "SET #s=:c, updatedAt=:n",
+              ConditionExpression: "#s IN (:b,:f)",
+              ExpressionAttributeNames: { "#s": "status" },
+              ExpressionAttributeValues: {
+                ":c": "CANCELLED",
+                ":n": now,
+                ":b": "BOOKED",
+                ":f": "CONFIRMED",
+              },
+            },
+          },
+          {
+            Delete: {
+              TableName: deps.locksTable,
+              Key: { slotKey: a.slotKey },
+              ConditionExpression: "appointmentId=:id",
+              ExpressionAttributeValues: { ":id": id },
+            },
+          },
+        ],
+      })
+    );
+    return response(200, { appointmentId: id, status: "CANCELLED" });
+  }
+
+  async function update(event: APIGatewayProxyEventV2, id: string) {
+    const who = actor(event);
+    const current = await getAppointment(id);
+    if (!canAccess(current, who)) throw new HttpError(403, "FORBIDDEN");
+
+    const input = parse(updateSchema, event);
+    const currentStatus = String(current.status) as AppointmentStatus;
+    const changedSlot = Boolean(
+      input.doctorId || input.appointmentDate || input.appointmentTime
+    );
+
+    if (who.role === "PATIENT") {
+      if (input.status !== undefined || changedSlot) {
+        throw new HttpError(403, "FORBIDDEN");
+      }
+      if (currentStatus === "COMPLETED" || currentStatus === "CANCELLED") {
+        throw new HttpError(409, "INVALID_STATUS_TRANSITION");
+      }
+    }
+
+    if (input.status) {
+      if (!canTransition(currentStatus, input.status)) {
+        throw new HttpError(409, "INVALID_STATUS_TRANSITION");
+      }
+      if (input.status === "CANCELLED") {
+        if (changedSlot) {
+          throw new HttpError(409, "INVALID_STATUS_TRANSITION");
+        }
+        return cancel(event, id);
+      }
+    }
+
+    const now = getNow().toISOString();
+
+    if (changedSlot) {
+      if (currentStatus === "COMPLETED" || currentStatus === "CANCELLED") {
+        throw new HttpError(409, "INVALID_STATUS_TRANSITION");
+      }
+      const doc = input.doctorId ?? String(current.doctorId);
+      const day = input.appointmentDate ?? String(current.appointmentDate);
+      const at = input.appointmentTime ?? String(current.appointmentTime);
+
+      if (!isNotPastDate(day, getNow())) {
+        throw new HttpError(400, "VALIDATION_ERROR", {
+          appointmentDate: ["Appointment date cannot be in the past"],
+        });
+      }
+
+      if (input.doctorId && input.doctorId !== current.doctorId) {
+        const doctor = await deps.ddb.send(
+          new GetCommand({
+            TableName: deps.usersTable,
+            Key: { userId: doc },
+          })
+        );
+        if (doctor.Item?.role !== "DOCTOR") {
+          throw new HttpError(400, "INVALID_DOCTOR");
+        }
+      }
+
+      const next = slotKey(doc, day, at);
+      const nextStatus = input.status ?? currentStatus;
+      const updateParts = [
+        "doctorId=:d",
+        "appointmentDate=:day",
+        "appointmentTime=:t",
+        "slotKey=:s",
+        "updatedAt=:now",
+      ];
+      const exprValues: Record<string, unknown> = {
+        ":d": doc,
+        ":day": day,
+        ":t": at,
+        ":s": next,
+        ":now": now,
+        ":expected": currentStatus,
+      };
+      const exprNames: Record<string, string> = { "#status": "status" };
+
+      if (input.status) {
+        updateParts.push("#status=:nextStatus");
+        exprValues[":nextStatus"] = nextStatus;
+      }
+      if (input.reason !== undefined) {
+        updateParts.push("reason=:reason");
+        exprValues[":reason"] = input.reason;
+      }
+
+      await deps.ddb.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Delete: {
+                TableName: deps.locksTable,
+                Key: { slotKey: current.slotKey },
+                ConditionExpression: "appointmentId = :id",
+                ExpressionAttributeValues: { ":id": id },
+              },
+            },
+            {
+              Put: {
+                TableName: deps.locksTable,
+                Item: {
+                  slotKey: next,
+                  appointmentId: id,
+                  doctorId: doc,
+                  patientId: current.patientId,
+                  appointmentDate: day,
+                  appointmentTime: at,
+                  createdAt: now,
+                },
+                ConditionExpression: "attribute_not_exists(slotKey)",
+              },
+            },
+            {
+              Update: {
+                TableName: deps.appointmentsTable,
+                Key: { appointmentId: id },
+                UpdateExpression: `SET ${updateParts.join(", ")}`,
+                ConditionExpression: "#status = :expected",
+                ExpressionAttributeNames: exprNames,
+                ExpressionAttributeValues: exprValues,
+              },
+            },
+          ],
+        })
+      );
+      return response(200, { appointmentId: id, status: nextStatus });
+    }
+
+    const sets = ["updatedAt=:now"];
+    const values: Record<string, unknown> = { ":now": now };
+    if (input.reason !== undefined) {
+      sets.push("reason=:reason");
+      values[":reason"] = input.reason;
+    }
+
+    if (input.status) {
+      sets.push("#status=:status");
+      values[":status"] = input.status;
+      values[":expected"] = currentStatus;
+      await deps.ddb.send(
+        new UpdateCommand({
+          TableName: deps.appointmentsTable,
+          Key: { appointmentId: id },
+          UpdateExpression: `SET ${sets.join(", ")}`,
+          ConditionExpression: "#status = :expected",
+          ExpressionAttributeNames: { "#status": "status" },
+          ExpressionAttributeValues: values,
+        })
+      );
+    } else {
+      await deps.ddb.send(
+        new UpdateCommand({
+          TableName: deps.appointmentsTable,
+          Key: { appointmentId: id },
+          UpdateExpression: `SET ${sets.join(", ")}`,
+          ExpressionAttributeValues: values,
+        })
+      );
+    }
+
+    return response(200, {
+      appointmentId: id,
+      status: input.status ?? currentStatus,
+    });
+  }
+
+  async function idProofUpload(event: APIGatewayProxyEventV2, id: string) {
+    const who = actor(event, ["PATIENT"]);
+    const a = await getAppointment(id);
+    if (a.patientId !== who.sub) throw new HttpError(403, "FORBIDDEN");
+    if (a.status === "COMPLETED" || a.status === "CANCELLED") {
+      throw new HttpError(409, "INVALID_STATUS_TRANSITION");
+    }
+
+    const input = parse(idProofUploadSchema, event);
+    const key = `id-proofs/${id}/${input.filename}`;
+    const uploadUrl = await deps.presign(
+      deps.s3,
+      new PutObjectCommand({
+        Bucket: deps.bucket,
+        Key: key,
+        ContentType: input.contentType,
+        ContentLength: input.size,
+      }),
+      { expiresIn: 300 }
+    );
+    await deps.ddb.send(
+      new UpdateCommand({
+        TableName: deps.appointmentsTable,
+        Key: { appointmentId: id },
+        UpdateExpression: "SET idProofKey=:k, updatedAt=:n",
+        ExpressionAttributeValues: {
+          ":k": key,
+          ":n": getNow().toISOString(),
+        },
+      })
+    );
+    return response(200, { key, uploadUrl, expiresInSeconds: 300 });
+  }
+
+  async function prescriptionUpload(event: APIGatewayProxyEventV2, id: string) {
+    const who = actor(event, ["DOCTOR", "ADMIN"]);
+    const a = await getAppointment(id);
+    if (who.role === "DOCTOR" && a.doctorId !== who.sub) {
+      throw new HttpError(403, "FORBIDDEN");
+    }
+    if (a.status !== "CONFIRMED") {
+      throw new HttpError(409, "PRESCRIPTION_REQUIRES_CONFIRMED_APPOINTMENT");
+    }
+
+    const input = parse(prescriptionUploadSchema, event);
+    const key = `prescriptions/${id}/${input.filename}`;
+    const uploadUrl = await deps.presign(
+      deps.s3,
+      new PutObjectCommand({
+        Bucket: deps.bucket,
+        Key: key,
+        ContentType: input.contentType,
+        ContentLength: input.size,
+      }),
+      { expiresIn: 300 }
+    );
+    await deps.ddb.send(
+      new UpdateCommand({
+        TableName: deps.appointmentsTable,
+        Key: { appointmentId: id },
+        UpdateExpression: "SET prescriptionKey=:k, updatedAt=:n",
+        ExpressionAttributeValues: {
+          ":k": key,
+          ":n": getNow().toISOString(),
+        },
+      })
+    );
+    return response(200, { key, uploadUrl, expiresInSeconds: 300 });
+  }
+
+  async function documentDownload(
+    event: APIGatewayProxyEventV2,
+    id: string,
+    kind: "id-proof" | "prescription"
+  ) {
+    const who = actor(event);
+    const a = await getAppointment(id);
+    if (!canAccess(a, who)) throw new HttpError(403, "FORBIDDEN");
+
+    const keyField = kind === "id-proof" ? "idProofKey" : "prescriptionKey";
+    const key = a[keyField];
+    if (typeof key !== "string" || !key) {
+      throw new HttpError(404, "DOCUMENT_NOT_FOUND");
+    }
+
+    const downloadUrl = await deps.presign(
+      deps.s3,
+      new GetObjectCommand({
+        Bucket: deps.bucket,
+        Key: key,
+      }),
+      { expiresIn: 300 }
+    );
+    return response(200, { key, downloadUrl, expiresInSeconds: 300 });
+  }
+
+  return async (
+    event: APIGatewayProxyEventV2
+  ): Promise<APIGatewayProxyResultV2> => {
+    try {
+      const method = event.requestContext.http.method.toUpperCase();
+      const path = normalizePath(event.rawPath);
+
+      if (method === "POST" && path === "/auth/login") return await login(event);
+      if (method === "GET" && path === "/doctors") return await doctors(event);
+      if (method === "POST" && path === "/appointments") {
+        return await create(event);
+      }
+      if (method === "GET" && path === "/appointments") {
+        return await search(event);
+      }
+
+      const idProofMatch = path.match(
+        /^\/appointments\/([^/]+)\/id-proof\/upload-url$/
+      );
+      if (idProofMatch && method === "POST") {
+        return await idProofUpload(event, decodeURIComponent(idProofMatch[1]));
+      }
+
+      const rxMatch = path.match(
+        /^\/appointments\/([^/]+)\/prescription\/upload-url$/
+      );
+      if (rxMatch && method === "POST") {
+        return await prescriptionUpload(event, decodeURIComponent(rxMatch[1]));
+      }
+
+      const idProofDownloadMatch = path.match(
+        /^\/appointments\/([^/]+)\/id-proof\/download-url$/
+      );
+      if (idProofDownloadMatch && method === "GET") {
+        return await documentDownload(
+          event,
+          decodeURIComponent(idProofDownloadMatch[1]),
+          "id-proof"
+        );
+      }
+
+      const rxDownloadMatch = path.match(
+        /^\/appointments\/([^/]+)\/prescription\/download-url$/
+      );
+      if (rxDownloadMatch && method === "GET") {
+        return await documentDownload(
+          event,
+          decodeURIComponent(rxDownloadMatch[1]),
+          "prescription"
+        );
+      }
+
+      const itemMatch = path.match(/^\/appointments\/([^/]+)$/);
+      const id = itemMatch
+        ? decodeURIComponent(itemMatch[1])
+        : event.pathParameters?.id;
+
+      if (id && method === "GET") return await detail(event, id);
+      if (id && method === "PATCH") return await update(event, id);
+      if (id && method === "DELETE") return await cancel(event, id);
+
+      return response(404, { error: { code: "NOT_FOUND" } });
+    } catch (e: unknown) {
+      if (e instanceof HttpError) {
+        return response(e.status, {
+          error: { code: e.code, details: e.details },
+        });
+      }
+      const errName = (e as { name?: string })?.name;
+      if (errName === "TransactionCanceledException") {
+        return response(409, {
+          error: { code: "SLOT_NOT_AVAILABLE", message: "Slot Not Available" },
+        });
+      }
+      if (errName === "ConditionalCheckFailedException") {
+        return response(409, { error: { code: "CONCURRENT_UPDATE" } });
+      }
+      console.error(e);
+      return response(500, { error: { code: "INTERNAL_ERROR" } });
+    }
+  };
+}
+
+let cachedHandler:
+  | ((event: APIGatewayProxyEventV2) => Promise<APIGatewayProxyResultV2>)
+  | null = null;
+
+export const handler = async (
+  event: APIGatewayProxyEventV2
+): Promise<APIGatewayProxyResultV2> => {
+  if (!cachedHandler) {
+    cachedHandler = createHandler({
+      ddb: DynamoDBDocumentClient.from(new DynamoDBClient({})),
+      s3: new S3Client({}),
+      presign: getSignedUrl,
+      usersTable: mustEnv("USERS_TABLE"),
+      appointmentsTable: mustEnv("APPOINTMENTS_TABLE"),
+      locksTable: mustEnv("SLOT_LOCKS_TABLE"),
+      bucket: mustEnv("DOCUMENTS_BUCKET"),
+      jwtSecret: mustEnv("JWT_SECRET"),
+      allowedOrigin: process.env.ALLOWED_ORIGIN ?? "http://localhost:3000",
+    });
+  }
+  return cachedHandler(event);
 };
-async function login(event: APIGatewayProxyEventV2) { const body = parse(loginSchema, event); const r = await ddb.send(new QueryCommand({ TableName: users, IndexName: "email-index", KeyConditionExpression: "email = :e", ExpressionAttributeValues: { ":e": body.email }, Limit: 1 })); const user = r.Items?.[0]; if (!user || !(await bcrypt.compare(body.password, user.passwordHash))) throw new HttpError(401, "INVALID_CREDENTIALS"); const token = jwt.sign({ sub: user.userId, role: user.role, name: user.name }, jwtSecret, { expiresIn: 28_800 }); return response(200, { token, user: { userId: user.userId, name: user.name, email: user.email, role: user.role } }); }
-async function doctors(event: APIGatewayProxyEventV2) { actor(event); const r = await ddb.send(new QueryCommand({ TableName: users, IndexName: "role-index", KeyConditionExpression: "#role = :role", ExpressionAttributeNames: { "#role": "role" }, ExpressionAttributeValues: { ":role": "DOCTOR" } })); return response(200, { items: (r.Items ?? []).map(({ passwordHash, ...doctor }) => doctor) }); }
-async function create(event: APIGatewayProxyEventV2) { const who = actor(event, ["PATIENT"]); const input = parse(createSchema, event); const doctor = await ddb.send(new GetCommand({ TableName: users, Key: { userId: input.doctorId } })); if (doctor.Item?.role !== "DOCTOR") throw new HttpError(400, "INVALID_DOCTOR"); const appointmentId = `apt_${randomUUID()}`, now = new Date().toISOString(), key = slotKey(input.doctorId, input.appointmentDate, input.appointmentTime); await ddb.send(new TransactWriteCommand({ TransactItems: [{ Put: { TableName: locks, Item: { slotKey: key, appointmentId, doctorId: input.doctorId, patientId: who.sub, appointmentDate: input.appointmentDate, appointmentTime: input.appointmentTime, createdAt: now }, ConditionExpression: "attribute_not_exists(slotKey)" } }, { Put: { TableName: appointments, Item: { appointmentId, patientId: who.sub, doctorId: input.doctorId, appointmentDate: input.appointmentDate, appointmentTime: input.appointmentTime, slotKey: key, status: "BOOKED", reason: input.reason, idProofKey: input.idProofKey, prescriptionKey: null, createdAt: now, updatedAt: now }, ConditionExpression: "attribute_not_exists(appointmentId)" } }] })); return response(201, { appointmentId, status: "BOOKED" }); }
-async function detail(event: APIGatewayProxyEventV2, id: string) { const who = actor(event); const a = await getAppointment(id); if (!canAccess(a, who)) throw new HttpError(403, "FORBIDDEN"); return response(200, a); }
-async function search(event: APIGatewayProxyEventV2) { const who = actor(event); const q = event.queryStringParameters ?? {}; let IndexName: string, KeyConditionExpression: string, ExpressionAttributeValues: Record<string, string>; if (who.role === "PATIENT") { IndexName = "patient-index"; KeyConditionExpression = "patientId = :id"; ExpressionAttributeValues = { ":id": who.sub }; } else if (who.role === "DOCTOR") { IndexName = "doctor-date-index"; KeyConditionExpression = "doctorId = :id"; ExpressionAttributeValues = { ":id": who.sub }; } else if (q.doctorId) { IndexName = "doctor-date-index"; KeyConditionExpression = "doctorId = :id"; ExpressionAttributeValues = { ":id": q.doctorId }; } else if (q.date) { IndexName = "date-index"; KeyConditionExpression = "appointmentDate = :id"; ExpressionAttributeValues = { ":id": q.date }; } else throw new HttpError(400, "DOCTOR_ID_OR_DATE_REQUIRED"); const r = await ddb.send(new QueryCommand({ TableName: appointments, IndexName, KeyConditionExpression, ExpressionAttributeValues })); return response(200, { items: (r.Items ?? []).filter(x => !q.status || x.status === q.status) }); }
-async function update(event: APIGatewayProxyEventV2, id: string) { const who = actor(event); const current = await getAppointment(id); if (!canAccess(current, who)) throw new HttpError(403, "FORBIDDEN"); const input = parse(updateSchema, event); if (input.status) { if (who.role === "PATIENT" || !((current.status === "BOOKED" && ["CONFIRMED", "CANCELLED"].includes(input.status)) || (current.status === "CONFIRMED" && ["COMPLETED", "CANCELLED"].includes(input.status)))) throw new HttpError(409, "INVALID_STATUS_TRANSITION"); if (input.status === "CANCELLED") return cancel(event, id); }
- const changedSlot = input.doctorId || input.appointmentDate || input.appointmentTime; if (changedSlot) { if (who.role === "PATIENT" || ["COMPLETED", "CANCELLED"].includes(current.status)) throw new HttpError(403, "FORBIDDEN"); const doc = input.doctorId ?? current.doctorId, day = input.appointmentDate ?? current.appointmentDate, at = input.appointmentTime ?? current.appointmentTime, next = slotKey(doc, day, at); await ddb.send(new TransactWriteCommand({ TransactItems: [{ Delete: { TableName: locks, Key: { slotKey: current.slotKey }, ConditionExpression: "appointmentId = :id", ExpressionAttributeValues: { ":id": id } } }, { Put: { TableName: locks, Item: { slotKey: next, appointmentId: id, doctorId: doc, patientId: current.patientId, appointmentDate: day, appointmentTime: at, createdAt: new Date().toISOString() }, ConditionExpression: "attribute_not_exists(slotKey)" } }, { Update: { TableName: appointments, Key: { appointmentId: id }, UpdateExpression: "SET doctorId=:d, appointmentDate=:day, appointmentTime=:t, slotKey=:s, updatedAt=:now", ExpressionAttributeValues: { ":d": doc, ":day": day, ":t": at, ":s": next, ":now": new Date().toISOString() } } }] })); return response(200, { appointmentId: id }); }
- const sets = ["updatedAt=:now"], values: Record<string, unknown> = { ":now": new Date().toISOString() }; if (input.reason !== undefined) { sets.push("reason=:reason"); values[":reason"] = input.reason; } if (input.status) { sets.push("#status=:status"); values[":status"] = input.status; values[":expected"] = current.status; await ddb.send(new UpdateCommand({ TableName: appointments, Key: { appointmentId: id }, UpdateExpression: `SET ${sets.join(", ")}`, ConditionExpression: "#status = :expected", ExpressionAttributeNames: { "#status": "status" }, ExpressionAttributeValues: values })); } else await ddb.send(new UpdateCommand({ TableName: appointments, Key: { appointmentId: id }, UpdateExpression: `SET ${sets.join(", ")}`, ExpressionAttributeValues: values })); return response(200, { appointmentId: id }); }
-async function cancel(event: APIGatewayProxyEventV2, id: string) { const who = actor(event); const a = await getAppointment(id); if (!canAccess(a, who) || ["COMPLETED", "CANCELLED"].includes(a.status)) throw new HttpError(403, "FORBIDDEN"); const now = new Date().toISOString(); await ddb.send(new TransactWriteCommand({ TransactItems: [{ Update: { TableName: appointments, Key: { appointmentId: id }, UpdateExpression: "SET #s=:c, updatedAt=:n", ConditionExpression: "#s IN (:b,:f)", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":c": "CANCELLED", ":n": now, ":b": "BOOKED", ":f": "CONFIRMED" } } }, { Delete: { TableName: locks, Key: { slotKey: a.slotKey }, ConditionExpression: "appointmentId=:id", ExpressionAttributeValues: { ":id": id } } }] })); return response(200, { appointmentId: id, status: "CANCELLED" }); }
-async function idProofUpload(event: APIGatewayProxyEventV2, id: string) { const who = actor(event, ["PATIENT"]); const a = await getAppointment(id); if (a.patientId !== who.sub) throw new HttpError(403, "FORBIDDEN"); const input = parse(uploadSchema, event); if (!["application/pdf", "image/jpeg"].includes(input.contentType)) throw new HttpError(400, "INVALID_ID_PROOF_TYPE"); const key = `id-proofs/${id}/${input.filename}`; const uploadUrl = await getSignedUrl(s3, new PutObjectCommand({ Bucket: bucket, Key: key, ContentType: input.contentType }), { expiresIn: 300 }); await ddb.send(new UpdateCommand({ TableName: appointments, Key: { appointmentId: id }, UpdateExpression: "SET idProofKey=:k, updatedAt=:n", ExpressionAttributeValues: { ":k": key, ":n": new Date().toISOString() } })); return response(200, { key, uploadUrl, expiresInSeconds: 300 }); }
-async function prescriptionUpload(event: APIGatewayProxyEventV2, id: string) { const who = actor(event, ["DOCTOR", "ADMIN"]); const a = await getAppointment(id); if (who.role === "DOCTOR" && a.doctorId !== who.sub) throw new HttpError(403, "FORBIDDEN"); if (a.status !== "CONFIRMED") throw new HttpError(409, "PRESCRIPTION_REQUIRES_CONFIRMED_APPOINTMENT"); const input = parse(uploadSchema, event), key = `prescriptions/${id}/${input.filename}`; const uploadUrl = await getSignedUrl(s3, new PutObjectCommand({ Bucket: bucket, Key: key, ContentType: input.contentType }), { expiresIn: 300 }); await ddb.send(new UpdateCommand({ TableName: appointments, Key: { appointmentId: id }, UpdateExpression: "SET prescriptionKey=:k, updatedAt=:n", ExpressionAttributeValues: { ":k": key, ":n": new Date().toISOString() } })); return response(200, { key, uploadUrl, expiresInSeconds: 300 }); }

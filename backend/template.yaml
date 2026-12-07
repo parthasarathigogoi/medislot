@@ -112,6 +112,12 @@ Resources:
       BucketEncryption:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins: ['http://localhost:3000']
+            AllowedMethods: [GET, PUT]
+            AllowedHeaders: [Content-Type]
+            MaxAge: 300
 
 Outputs:
   ApiUrl: { Value: !Sub 'https://${MediSlotApi}.execute-api.${AWS::Region}.amazonaws.com' }

@@ -1,6 +1,6 @@
 # MediSlot – Mini Doctor Appointment System
 
-**Problem C** | Built with Next.js, React, TypeScript, and Tailwind CSS, designed for a serverless AWS backend (`ap-south-1`).
+**Problem C** | Built with Next.js, React, TypeScript, Tailwind CSS, and a serverless AWS backend (`ap-south-1`).
 
 ---
 
@@ -9,8 +9,9 @@
 ```text
 medislot/
 ├── frontend/               # Next.js (App Router, src/, TypeScript, Tailwind CSS, static export)
-├── backend/                # Reserved for Hour 2 (AWS Lambda + API Gateway + DynamoDB + S3)
+├── backend/                # AWS SAM + Lambda + API Gateway + DynamoDB + S3 (ap-south-1)
 ├── docs/                   # Supplementary architecture notes
+├── API_DOCUMENTATION.md    # REST/HTTP API contract, RBAC, and S3 presigned upload/download endpoints
 ├── DATABASE_DESIGN.md      # DynamoDB tables, GSIs, and TransactWriteItems slot locking
 ├── UI_SKETCH.md            # Wireframes for Login, Role Dashboards, and Appointments
 ├── README.md
@@ -21,29 +22,44 @@ medislot/
 
 ## Technology Stack
 
-- **Frontend (Hour 1):** Next.js 16 (App Router, `src/`), React 19, TypeScript, Tailwind CSS, `lucide-react`, `zod`
-- **Backend (Planned Hour 2):** AWS Lambda, API Gateway, DynamoDB, Amazon S3 (`ap-south-1`, CLI profile `medislot`)
-- **Hosting (Planned):** Amazon S3 Static Website + CloudFront (no Docker, no EC2, no Vercel)
+- **Frontend:** Next.js 16 (App Router, `src/`), React 19, TypeScript, Tailwind CSS, `lucide-react`, `zod`, `vitest`
+- **Backend:** AWS Lambda (Node.js 22), Amazon API Gateway HTTP API, Amazon DynamoDB, Amazon S3 (`ap-south-1`, CLI profile `medislot`), `bcryptjs`, `jsonwebtoken`, `zod`, `vitest`
+- **Hosting (Planned Hour 5):** Amazon S3 Static Website + CloudFront (no Docker, no EC2, no Vercel)
 
-## Implemented Pages & Components (Hour 1)
+## Implemented Pages & Components
 
 - `/` — Portal landing overview
-- `/login` — Zod-validated sign-in with Patient / Doctor / Admin demo role preview
-- `/dashboard` — Role-aware clinical dashboard with KPIs, filters, and quick status actions
-- `/appointments` — Add/Edit appointment form with live booked-slot blocking and Zod validation
-- **Reusable Components:** `Navbar`, `Sidebar`, `AppointmentTable`, `AppointmentForm`, `StatusBadge`, `AppShell`
+- `/login` — Zod-validated sign-in backed by `POST /auth/login` (JWT stored in `sessionStorage` with client-side expiry cleanup)
+- `/dashboard` — Role-aware dashboard with live API counts, search by patient name/ID, status & date filters, and 10-per-page pagination
+- `/appointments` — Patient booking form (blocked slot disabling + PDF/JPEG <= 2 MB ID proof upload) and Doctor/Admin status transitions (`Confirm`, `Complete`, PDF prescription upload, `Cancel`)
+- `/admin` — Admin guard rendering `Access Denied` for non-admin users
+- **Reusable Components:** `Navbar`, `Sidebar`, `StatusBadge`, `AppShell`
 
-## Local Development & Static Build
+## Verification & Local Commands
+
+### Backend (`backend/`)
+
+```bash
+cd backend
+npm install
+npm run typecheck   # tsc --noEmit
+npm test            # vitest run (17 tests across status, validation, and API integration)
+```
+
+### Frontend (`frontend/`)
 
 ```bash
 cd frontend
 npm install
-npm run dev       # Local development server
-npm run build     # Produces static export in frontend/out/
+npm run typecheck   # tsc --noEmit
+npm test            # vitest run (7 tests across filters/200-record pagination, schemas, and API client)
+npm run lint        # eslint
+npm run build       # Produces static export in frontend/out/
 ```
 
 ## Documentation
 
+- [API Documentation](API_DOCUMENTATION.md)
 - [Database Design](DATABASE_DESIGN.md)
 - [UI Wireframes](UI_SKETCH.md)
 - [Mistakes & Lessons Learned](MISTAKES.md)
