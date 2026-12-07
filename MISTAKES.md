@@ -24,3 +24,7 @@ Tracking technical issues discovered and resolved during development so they are
 
 5. **DynamoDB GSI Uniqueness Misconception:**
    - *Lesson:* DynamoDB GSIs do not enforce unique constraints and are eventually consistent. Preventing double bookings requires a dedicated `MediSlot_SlotLocks` table keyed by `slotKey` (`<doctorId>#<appointmentDate>#<appointmentTime>`) combined with `TransactWriteItems` and `ConditionExpression: "attribute_not_exists(slotKey)"`.
+
+6. **Turbopack Child-Process Loopback & Tailwind CSS Compilation:**
+   - *Issue:* Turbopack's default `childProcesses` loader strategy connects over loopback TCP (`127.0.0.1`), which fails with `EPERM` in restricted environments; falling back to `--webpack` bypassed `@tailwindcss/turbopack`, leaving uncompiled CSS.
+   - *Fix:* Configured `experimental.turbopackPluginRuntimeStrategy: "forceWorkerThreads"` in `frontend/next.config.ts` and verified compiled Tailwind utilities in `frontend/out/_next/static/chunks/*.css`. Also replaced build-time Google Fonts network fetches with system font stacks in `layout.tsx` for reliable offline static builds.
