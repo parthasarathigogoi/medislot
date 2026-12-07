@@ -1,6 +1,6 @@
-# MediSlot Backend (Planned – Hour 2)
+# MediSlot Backend (Hour 2)
 
-This directory is reserved for the **Hour 2** serverless backend implementation:
+This directory contains the **Hour 2** serverless backend implementation:
 
 - **Compute:** AWS Lambda (Node.js / TypeScript)
 - **API:** Amazon API Gateway (HTTP / REST API)
@@ -9,4 +9,15 @@ This directory is reserved for the **Hour 2** serverless backend implementation:
 - **AWS Region:** `ap-south-1`
 - **AWS CLI Profile:** `medislot`
 
-Per Hour 1 scope, no AWS resources or Lambda handlers are implemented yet. See [DATABASE_DESIGN.md](../DATABASE_DESIGN.md) for the complete schema and transaction design.
+`template.yaml` creates the API Gateway HTTP API, Lambda, three DynamoDB tables, and a private encrypted S3 bucket. `src/index.ts` contains the Lambda handler and authorization checks. The service is intentionally not deployed by this repository.
+
+Run from this directory:
+
+```bash
+npm install
+npm run typecheck
+npm test
+npm run build
+```
+
+See [API_DOCUMENTATION.md](../API_DOCUMENTATION.md) for endpoint contracts and secure deployment instructions, and [DATABASE_DESIGN.md](../DATABASE_DESIGN.md) for the transaction model.

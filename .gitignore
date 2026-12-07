@@ -6,6 +6,7 @@ frontend/node_modules/
 .next/
 out/
 build/
+backend/.aws-sam/
 frontend/.next/
 frontend/out/
 frontend/build/

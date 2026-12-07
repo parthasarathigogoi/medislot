@@ -1,0 +1,118 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: MediSlot Hour 2 - private serverless appointment APIs
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Timeout: 15
+    MemorySize: 256
+    Environment:
+      Variables:
+        USERS_TABLE: !Ref UsersTable
+        APPOINTMENTS_TABLE: !Ref AppointmentsTable
+        SLOT_LOCKS_TABLE: !Ref SlotLocksTable
+        DOCUMENTS_BUCKET: !Ref DocumentsBucket
+        JWT_SECRET: '{{resolve:ssm-secure:/medislot/jwt-secret:1}}'
+        JWT_EXPIRES_IN: 8h
+
+Resources:
+  MediSlotApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins: ['http://localhost:3000']
+        AllowHeaders: ['Authorization', 'Content-Type']
+        AllowMethods: ['GET', 'POST', 'PATCH', 'DELETE']
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: src/index.handler
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref UsersTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref AppointmentsTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref SlotLocksTable }
+        - Statement:
+            Effect: Allow
+            Action: dynamodb:TransactWriteItems
+            Resource:
+              - !GetAtt UsersTable.Arn
+              - !GetAtt AppointmentsTable.Arn
+              - !GetAtt SlotLocksTable.Arn
+        - S3WritePolicy: { BucketName: !Ref DocumentsBucket }
+        - S3ReadPolicy: { BucketName: !Ref DocumentsBucket }
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: { ApiId: !Ref MediSlotApi, Path: '/{proxy+}', Method: ANY }
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Target: es2022
+        EntryPoints: [src/index.ts]
+        Minify: false
+
+  UsersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: userId, AttributeType: S }
+        - { AttributeName: email, AttributeType: S }
+        - { AttributeName: role, AttributeType: S }
+        - { AttributeName: name, AttributeType: S }
+      KeySchema: [{ AttributeName: userId, KeyType: HASH }]
+      GlobalSecondaryIndexes:
+        - IndexName: email-index
+          KeySchema: [{ AttributeName: email, KeyType: HASH }]
+          Projection: { ProjectionType: ALL }
+        - IndexName: role-index
+          KeySchema: [{ AttributeName: role, KeyType: HASH }, { AttributeName: name, KeyType: RANGE }]
+          Projection: { ProjectionType: ALL }
+
+  AppointmentsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: appointmentId, AttributeType: S }
+        - { AttributeName: patientId, AttributeType: S }
+        - { AttributeName: doctorId, AttributeType: S }
+        - { AttributeName: appointmentDate, AttributeType: S }
+        - { AttributeName: appointmentTime, AttributeType: S }
+      KeySchema: [{ AttributeName: appointmentId, KeyType: HASH }]
+      GlobalSecondaryIndexes:
+        - IndexName: patient-index
+          KeySchema: [{ AttributeName: patientId, KeyType: HASH }, { AttributeName: appointmentDate, KeyType: RANGE }]
+          Projection: { ProjectionType: ALL }
+        - IndexName: doctor-date-index
+          KeySchema: [{ AttributeName: doctorId, KeyType: HASH }, { AttributeName: appointmentDate, KeyType: RANGE }]
+          Projection: { ProjectionType: ALL }
+        - IndexName: date-index
+          KeySchema: [{ AttributeName: appointmentDate, KeyType: HASH }, { AttributeName: appointmentTime, KeyType: RANGE }]
+          Projection: { ProjectionType: ALL }
+
+  SlotLocksTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{ AttributeName: slotKey, AttributeType: S }]
+      KeySchema: [{ AttributeName: slotKey, KeyType: HASH }]
+
+  DocumentsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+
+Outputs:
+  ApiUrl: { Value: !Sub 'https://${MediSlotApi}.execute-api.${AWS::Region}.amazonaws.com' }
+  DocumentsBucketName: { Value: !Ref DocumentsBucket }

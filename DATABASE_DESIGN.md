@@ -69,7 +69,7 @@ Stores the full lifecycle of each appointment and references to S3 attachments.
 | `appointmentDate` | `S` (String) | **GSI-1 SK**, **GSI-2 SK**, **GSI-3 PK** | Calendar date in `YYYY-MM-DD` (e.g., `2026-12-08`) |
 | `appointmentTime` | `S` (String) | **GSI-3 SK** (`date-index`) | 24-hour slot start time `HH:MM` (e.g., `10:30`) |
 | `slotKey` | `S` (String) | — | Deterministic slot identifier: `<doctorId>#<appointmentDate>#<appointmentTime>` |
-| `status` | `S` (String) | — | Enum: `PENDING` \| `CONFIRMED` \| `COMPLETED` \| `CANCELLED` |
+| `status` | `S` (String) | — | Enum: `BOOKED` \| `CONFIRMED` \| `COMPLETED` \| `CANCELLED` |
 | `idProofKey` | `S` (String \| Null) | — | S3 object key for patient ID proof (e.g., `id-proofs/apt_01J/aadhaar.pdf`) |
 | `prescriptionKey` | `S` (String \| Null) | — | S3 object key for doctor prescription (e.g., `prescriptions/apt_01J/rx.pdf`) |
 | `createdAt` | `S` (String) | — | ISO-8601 UTC timestamp |
@@ -182,7 +182,7 @@ await ddb.send(
             appointmentDate,
             appointmentTime,
             slotKey,
-            status: "PENDING",
+            status: "BOOKED",
             idProofKey: idProofKey ?? null,
             prescriptionKey: null,
             createdAt: now,
@@ -253,7 +253,7 @@ await ddb.send(
             ":tm": newTime,
             ":sk": newSlotKey,
             ":now": now,
-            ":pending": "PENDING",
+            ":pending": "BOOKED",
             ":confirmed": "CONFIRMED",
           },
         },
@@ -286,7 +286,7 @@ await ddb.send(
           ExpressionAttributeValues: {
             ":cancelled": "CANCELLED",
             ":now": now,
-            ":pending": "PENDING",
+            ":pending": "BOOKED",
             ":confirmed": "CONFIRMED",
           },
         },
