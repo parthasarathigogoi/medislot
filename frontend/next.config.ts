@@ -8,6 +8,7 @@ const nextConfig: NextConfig = {
   },
   experimental: {
     agentFeedback: true,
+    turbopackPluginRuntimeStrategy: "forceWorkerThreads",
   },
   turbopack: {
     rules: {
