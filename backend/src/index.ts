@@ -22,6 +22,7 @@ import {
   prescriptionUploadSchema,
   type AppointmentStatus,
 } from "./validation.js";
+import { getJwtSecret } from "./secrets.js";
 
 export type Role = "PATIENT" | "DOCTOR" | "ADMIN";
 export type Claims = { sub: string; role: Role; name: string };
@@ -35,7 +36,9 @@ export interface AppDeps {
   locksTable: string;
   bucket: string;
   jwtSecret: string;
-  allowedOrigin: string;
+  enableLambdaCors?: boolean;
+  allowedOrigin?: string;
+  allowedOrigins?: string[];
   now?: () => Date;
 }
 
@@ -116,13 +119,35 @@ function canAccess(
 
 export function createHandler(deps: AppDeps) {
   const getNow = () => deps.now?.() ?? new Date();
+  const configuredOrigins = (
+    deps.allowedOrigins ??
+    (deps.allowedOrigin ?? "http://localhost:3000").split(",")
+  )
+    .map((o) => o.trim())
+    .filter(Boolean);
 
-  function response(statusCode: number, body: unknown): APIGatewayProxyResultV2 {
+  function corsHeaders(requestOrigin?: string): Record<string, string> {
+    if (!deps.enableLambdaCors) return {};
+    const allowOrigin =
+      requestOrigin && configuredOrigins.includes(requestOrigin)
+        ? requestOrigin
+        : configuredOrigins[0] ?? "http://localhost:3000";
+    return {
+      "access-control-allow-origin": allowOrigin,
+      vary: "Origin",
+    };
+  }
+
+  function response(
+    statusCode: number,
+    body: unknown,
+    requestOrigin?: string
+  ): APIGatewayProxyResultV2 {
     return {
       statusCode,
       headers: {
         "content-type": "application/json",
-        "access-control-allow-origin": deps.allowedOrigin,
+        ...corsHeaders(requestOrigin),
       },
       body: JSON.stringify(body),
     };
@@ -732,41 +757,56 @@ export function createHandler(deps: AppDeps) {
   return async (
     event: APIGatewayProxyEventV2
   ): Promise<APIGatewayProxyResultV2> => {
+    const requestOrigin =
+      event.headers?.origin ?? event.headers?.Origin;
+    const withOrigin = (res: APIGatewayProxyResultV2): APIGatewayProxyResultV2 => {
+      if (!deps.enableLambdaCors || typeof res === "string") return res;
+      return {
+        ...res,
+        headers: {
+          ...res.headers,
+          ...corsHeaders(requestOrigin),
+        },
+      };
+    };
+
     try {
       const method = event.requestContext.http.method.toUpperCase();
       const path = normalizePath(event.rawPath);
 
-      if (method === "POST" && path === "/auth/login") return await login(event);
-      if (method === "GET" && path === "/doctors") return await doctors(event);
+      if (method === "POST" && path === "/auth/login") return withOrigin(await login(event));
+      if (method === "GET" && path === "/doctors") return withOrigin(await doctors(event));
       if (method === "POST" && path === "/appointments") {
-        return await create(event);
+        return withOrigin(await create(event));
       }
       if (method === "GET" && path === "/appointments") {
-        return await search(event);
+        return withOrigin(await search(event));
       }
 
       const idProofMatch = path.match(
         /^\/appointments\/([^/]+)\/id-proof\/upload-url$/
       );
       if (idProofMatch && method === "POST") {
-        return await idProofUpload(event, decodeURIComponent(idProofMatch[1]));
+        return withOrigin(await idProofUpload(event, decodeURIComponent(idProofMatch[1])));
       }
 
       const rxMatch = path.match(
         /^\/appointments\/([^/]+)\/prescription\/upload-url$/
       );
       if (rxMatch && method === "POST") {
-        return await prescriptionUpload(event, decodeURIComponent(rxMatch[1]));
+        return withOrigin(await prescriptionUpload(event, decodeURIComponent(rxMatch[1])));
       }
 
       const idProofDownloadMatch = path.match(
         /^\/appointments\/([^/]+)\/id-proof\/download-url$/
       );
       if (idProofDownloadMatch && method === "GET") {
-        return await documentDownload(
-          event,
-          decodeURIComponent(idProofDownloadMatch[1]),
-          "id-proof"
+        return withOrigin(
+          await documentDownload(
+            event,
+            decodeURIComponent(idProofDownloadMatch[1]),
+            "id-proof"
+          )
         );
       }
 
@@ -774,10 +814,12 @@ export function createHandler(deps: AppDeps) {
         /^\/appointments\/([^/]+)\/prescription\/download-url$/
       );
       if (rxDownloadMatch && method === "GET") {
-        return await documentDownload(
-          event,
-          decodeURIComponent(rxDownloadMatch[1]),
-          "prescription"
+        return withOrigin(
+          await documentDownload(
+            event,
+            decodeURIComponent(rxDownloadMatch[1]),
+            "prescription"
+          )
         );
       }
 
@@ -786,28 +828,36 @@ export function createHandler(deps: AppDeps) {
         ? decodeURIComponent(itemMatch[1])
         : event.pathParameters?.id;
 
-      if (id && method === "GET") return await detail(event, id);
-      if (id && method === "PATCH") return await update(event, id);
-      if (id && method === "DELETE") return await cancel(event, id);
+      if (id && method === "GET") return withOrigin(await detail(event, id));
+      if (id && method === "PATCH") return withOrigin(await update(event, id));
+      if (id && method === "DELETE") return withOrigin(await cancel(event, id));
 
-      return response(404, { error: { code: "NOT_FOUND" } });
+      return response(404, { error: { code: "NOT_FOUND" } }, requestOrigin);
     } catch (e: unknown) {
       if (e instanceof HttpError) {
-        return response(e.status, {
-          error: { code: e.code, details: e.details },
-        });
+        return response(
+          e.status,
+          { error: { code: e.code, details: e.details } },
+          requestOrigin
+        );
       }
       const errName = (e as { name?: string })?.name;
       if (errName === "TransactionCanceledException") {
-        return response(409, {
-          error: { code: "SLOT_NOT_AVAILABLE", message: "Slot Not Available" },
-        });
+        return response(
+          409,
+          { error: { code: "SLOT_NOT_AVAILABLE", message: "Slot Not Available" } },
+          requestOrigin
+        );
       }
       if (errName === "ConditionalCheckFailedException") {
-        return response(409, { error: { code: "CONCURRENT_UPDATE" } });
+        return response(
+          409,
+          { error: { code: "CONCURRENT_UPDATE" } },
+          requestOrigin
+        );
       }
       console.error(e);
-      return response(500, { error: { code: "INTERNAL_ERROR" } });
+      return response(500, { error: { code: "INTERNAL_ERROR" } }, requestOrigin);
     }
   };
 }
@@ -828,8 +878,9 @@ export const handler = async (
       appointmentsTable: mustEnv("APPOINTMENTS_TABLE"),
       locksTable: mustEnv("SLOT_LOCKS_TABLE"),
       bucket: mustEnv("DOCUMENTS_BUCKET"),
-      jwtSecret: mustEnv("JWT_SECRET"),
-      allowedOrigin: process.env.ALLOWED_ORIGIN ?? "http://localhost:3000",
+      jwtSecret: await getJwtSecret(),
+      enableLambdaCors: process.env.ENABLE_LAMBDA_CORS === "true",
+      allowedOrigin: process.env.ALLOWED_ORIGINS ?? process.env.ALLOWED_ORIGIN ?? "http://localhost:3000",
     });
   }
   return cachedHandler(event);

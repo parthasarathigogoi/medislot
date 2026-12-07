@@ -24,14 +24,23 @@ async function request<T>(
       "Set NEXT_PUBLIC_API_BASE_URL to your API Gateway URL."
     );
   }
-  const response = await fetch(`${baseUrl}${path}`, {
-    ...init,
-    headers: {
-      "content-type": "application/json",
-      ...(token ? { authorization: `Bearer ${token}` } : {}),
-      ...init?.headers,
-    },
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl}${path}`, {
+      ...init,
+      headers: {
+        "content-type": "application/json",
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...init?.headers,
+      },
+    });
+  } catch {
+    throw new ApiError(
+      0,
+      "NETWORK_ERROR",
+      "Unable to reach the MediSlot API. Check network connectivity and API Gateway deployment/CORS."
+    );
+  }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     throw new ApiError(

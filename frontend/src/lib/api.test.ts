@@ -56,5 +56,11 @@ describe("frontend api client", () => {
       new Response(JSON.stringify({ error: { code: "FORBIDDEN" } }), { status: 403 })
     );
     await expect(api.cancel("jwt-token", "apt_other")).rejects.toBeInstanceOf(ApiError);
+
+    fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await expect(api.login("asha@medislot.in", "StrongPass123!")).rejects.toMatchObject({
+      status: 0,
+      code: "NETWORK_ERROR",
+    });
   });
 });

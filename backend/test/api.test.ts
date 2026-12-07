@@ -380,13 +380,15 @@ describe("MediSlot API integration & security suite", () => {
 
   describe("1. Authentication & Role-Based Security", () => {
     it("logs in valid users and rejects bad credentials without exposing passwordHash", async () => {
-      const ok = parseRes(
-        await apiHandler(
-          makeEvent("POST", "/auth/login", {
-            body: { email: "ASHA@medislot.in", password: "StrongPass123!" },
-          })
-        )
-      );
+      const okRaw = (await apiHandler(
+        makeEvent("POST", "/auth/login", {
+          body: { email: "ASHA@medislot.in", password: "StrongPass123!" },
+          headers: { origin: "http://localhost:3000" },
+        })
+      )) as APIGatewayProxyStructuredResultV2;
+      expect(okRaw.headers?.["access-control-allow-origin"]).toBeUndefined();
+
+      const ok = parseRes(okRaw);
       expect(ok.status).toBe(200);
       expect(ok.body.token).toBeTruthy();
       expect(ok.body.user.email).toBe("asha@medislot.in");

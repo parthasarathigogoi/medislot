@@ -1,0 +1,23 @@
+version = 0.1
+
+[default.global.parameters]
+stack_name = "medislot-prod"
+region = "ap-south-1"
+profile = "medislot"
+
+[default.build.parameters]
+cached = true
+parallel = true
+use_container = false
+
+[default.validate.parameters]
+lint = true
+
+[default.deploy.parameters]
+resolve_s3 = true
+s3_prefix = "medislot-prod"
+region = "ap-south-1"
+profile = "medislot"
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+parameter_overrides = "ExistingApiId=o8agjln93b LogRetentionDays=14"
